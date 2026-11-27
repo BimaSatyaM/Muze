@@ -1,0 +1,168 @@
+import { useEffect, useRef, useState } from "react";
+import { findActiveLineIndex } from "@muze/core";
+import { CloseIcon } from "./Icons.tsx";
+import { SyncedLineWords } from "./SyncedLineWords.tsx";
+import { audioEngine } from "../lib/audio.ts";
+import { PROVIDER_LABELS, useTrackLyrics } from "../lib/useLyrics.ts";
+import { usePlayerStore } from "../store/player.ts";
+
+function depthClass(distance: number): string {
+  if (distance === 0) return "opacity-100 blur-0 scale-100";
+  if (distance === 1) return "opacity-48 blur-[0.5px] scale-[0.985] hover:opacity-85 hover:blur-0";
+  if (distance === 2) return "opacity-32 blur-[1px] scale-[0.98] hover:opacity-85 hover:blur-0";
+  return "opacity-20 blur-[1.5px] scale-[0.975] hover:opacity-85 hover:blur-0";
+}
+
+function syncLabel(syncType: "word" | "line" | "plain"): string {
+  if (syncType === "word") return "Word sync";
+  if (syncType === "line") return "Line sync";
+  return "Plain";
+}
+
+export function FullscreenLyricsOverlay() {
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const setFullscreenLyricsOpen = usePlayerStore((s) => s.setFullscreenLyricsOpen);
+
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const lineRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const lastScrolledLineRef = useRef(-1);
+
+  const { data: lyrics, isLoading } = useTrackLyrics(currentTrack);
+
+  useEffect(() => {
+    lastScrolledLineRef.current = -1;
+    if (!lyrics || lyrics.syncType === "plain") {
+      setActiveIndex(-1);
+      return;
+    }
+    return audioEngine.subscribeTime((currentSec) => {
+      const next = findActiveLineIndex(lyrics.lines, currentSec * 1000);
+      setActiveIndex((prev) => (prev === next ? prev : next));
+    });
+  }, [lyrics]);
+
+  useEffect(() => {
+    if (activeIndex < 0 || activeIndex === lastScrolledLineRef.current) return;
+    lastScrolledLineRef.current = activeIndex;
+    lineRefs.current[activeIndex]?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [activeIndex]);
+
+  return (
+    <div
+      role="dialog"
+      aria-label="Fullscreen lyrics"
+      className="fixed inset-0 z-40 flex flex-col overflow-hidden bg-[var(--bg-main)]"
+    >
+      {currentTrack && (
+        <img
+          src={currentTrack.thumbnailUrl}
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-80 blur-[64px]"
+        />
+      )}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-[var(--scrim)]"
+      />
+
+      <header className="relative flex items-center justify-between gap-4 px-8 pt-7 pb-4 md:px-14">
+        {currentTrack ? (
+          <div className="flex min-w-0 items-center gap-3.5">
+            <img
+              src={currentTrack.thumbnailUrl}
+              alt={currentTrack.title}
+              width={40}
+              height={40}
+              className="muze-cover-edge h-10 w-10 shrink-0 rounded-md object-cover"
+            />
+            <div className="min-w-0">
+              <div className="truncate text-sm font-bold text-[var(--text-primary)]">
+                {currentTrack.title}
+              </div>
+              <div className="truncate text-xs text-[var(--text-secondary)]">
+                {currentTrack.artist}
+                {currentTrack.album ? ` · ${currentTrack.album}` : ""}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="text-sm font-semibold text-[var(--text-primary)]">Lyrics</div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setFullscreenLyricsOpen(false)}
+          aria-label="Exit fullscreen lyrics"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--track)] text-[var(--text-primary)] transition-opacity hover:opacity-80"
+        >
+          <CloseIcon className="h-4 w-4" />
+        </button>
+      </header>
+
+      <div className="relative flex-1 overflow-y-auto px-8 pt-6 pb-40 md:px-24">
+        <div className="mx-auto flex max-w-3xl flex-col gap-5">
+          {!currentTrack && (
+            <p className="text-lg font-medium text-[var(--text-secondary)]">
+              Play a track to load synced lyrics.
+            </p>
+          )}
+
+          {currentTrack && isLoading && (
+            <p className="text-lg font-medium text-[var(--text-secondary)]">
+              Loading synced lyrics...
+            </p>
+          )}
+
+          {currentTrack && !isLoading && !lyrics && (
+            <p className="text-lg font-medium text-[var(--text-secondary)]">
+              No lyrics available for this track.
+            </p>
+          )}
+
+          {lyrics && (
+            <>
+              {lyrics.lines.map((line, idx) => {
+                const isActive = lyrics.syncType !== "plain" && idx === activeIndex;
+                const distance = activeIndex >= 0 ? Math.abs(idx - activeIndex) : 1;
+                const hasWords =
+                  isActive && lyrics.syncType === "word" && line.words && line.words.length > 0;
+
+                return (
+                  <button
+                    key={`${line.startMs}-${idx}`}
+                    ref={(node) => {
+                      lineRefs.current[idx] = node;
+                    }}
+                    type="button"
+                    disabled={lyrics.syncType === "plain"}
+                    onClick={() => audioEngine.seek(line.startMs / 1000)}
+                    className={`origin-left text-left tracking-[-0.02em] transition-all duration-300 ease-out disabled:cursor-default ${
+                      isActive
+                        ? "text-[28px] font-bold leading-[1.25] text-[var(--text-primary)] md:text-[34px] blur-0 scale-100 opacity-100"
+                        : `text-[22px] font-semibold leading-[1.32] text-[var(--text-primary)] md:text-[26px] ${
+                            lyrics.syncType === "plain" ? "opacity-85 blur-0 scale-100" : depthClass(distance)
+                          }`
+                    }`}
+                  >
+                    {hasWords && line.words ? (
+                      <SyncedLineWords words={line.words} emphasis="fullscreen" />
+                    ) : (
+                      <span className={isActive ? "text-[var(--lyric-sung)]" : ""}>
+                        {line.text || "..."}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+
+              <div className="pt-6 text-xs text-[var(--text-secondary)]">
+                Lyrics: {PROVIDER_LABELS[lyrics.provider]} · {syncLabel(lyrics.syncType)}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

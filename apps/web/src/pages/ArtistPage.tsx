@@ -1,0 +1,143 @@
+import { useQuery } from "@tanstack/react-query";
+import { Link, useParams } from "react-router";
+import { PlayIcon, ShuffleIcon } from "../components/Icons.tsx";
+import { TrackRow } from "../components/TrackRow.tsx";
+import { getArtist } from "../lib/api.ts";
+import { usePlayerStore } from "../store/player.ts";
+
+export function ArtistPage() {
+  const { id } = useParams<{ id: string }>();
+  const playQueue = usePlayerStore((s) => s.playQueue);
+
+  const { data: artist, isLoading, error } = useQuery({
+    queryKey: ["artist", id],
+    queryFn: () => getArtist(id!),
+    enabled: Boolean(id),
+    staleTime: 1000 * 60 * 15,
+  });
+
+  if (isLoading) {
+    return (
+      <div className="px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
+        <p className="text-sm text-[var(--text-secondary)]">Loading artist...</p>
+      </div>
+    );
+  }
+
+  if (error || !artist) {
+    return (
+      <div className="flex flex-col items-start gap-3 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
+        <p role="alert" className="text-sm text-[var(--primary)]">
+          {error instanceof Error ? error.message : "Artist not found."}
+        </p>
+        <Link to="/search" className="text-sm font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+          Back to Search
+        </Link>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-9 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
+      <header className="flex flex-col gap-6 sm:flex-row sm:items-end">
+        {artist.thumbnailUrl ? (
+          <img
+            src={artist.thumbnailUrl}
+            alt={artist.name}
+            width={144}
+            height={144}
+            className="muze-cover-edge h-36 w-36 shrink-0 rounded-full object-cover"
+          />
+        ) : (
+          <div className="muze-cover-edge h-36 w-36 shrink-0 rounded-full bg-[var(--bg-panel)]" aria-hidden="true" />
+        )}
+
+        <div className="flex min-w-0 flex-1 flex-col items-start gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+            Artist
+          </span>
+          <h1 className="text-[32px] font-bold tracking-[-0.03em] leading-[1.1] text-[var(--text-primary)]">
+            {artist.name}
+          </h1>
+          {artist.description && (
+            <p className="line-clamp-3 max-w-2xl text-[13px] leading-relaxed text-[var(--text-secondary)]">
+              {artist.description}
+            </p>
+          )}
+          {artist.topTracks.length > 0 && (
+            <div className="flex items-center gap-4 pt-2">
+              <button
+                type="button"
+                onClick={() => playQueue(artist.topTracks)}
+                className="muze-btn-primary inline-flex items-center gap-2 rounded-full px-5 py-2 text-sm font-semibold"
+              >
+                <PlayIcon className="h-4 w-4" />
+                <span>Play top songs</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => playQueue(artist.topTracks, { shuffle: true })}
+                className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                <ShuffleIcon className="h-4 w-4" />
+                <span>Shuffle</span>
+              </button>
+            </div>
+          )}
+        </div>
+      </header>
+
+      {artist.topTracks.length > 0 && (
+        <section className="flex flex-col gap-3">
+          <div className="flex items-baseline gap-2.5">
+            <h2 className="text-[18px] font-bold tracking-[-0.02em]">Top songs</h2>
+            <span className="text-xs font-medium tabular-nums text-[var(--text-secondary)]">
+              {artist.topTracks.length}
+            </span>
+          </div>
+          <div className="flex flex-col gap-0.5">
+            {artist.topTracks.map((track, idx) => (
+              <TrackRow key={`${track.id}-${idx}`} track={track} index={idx} queue={artist.topTracks} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {artist.albums.length > 0 && (
+        <section className="flex flex-col gap-4">
+          <h2 className="text-[18px] font-bold tracking-[-0.02em]">Albums &amp; Singles</h2>
+          <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
+            {artist.albums.map((album) => (
+              <Link
+                key={album.id}
+                to={`/album/${encodeURIComponent(album.id)}`}
+                className="group text-left"
+              >
+                {album.thumbnailUrl ? (
+                  <img
+                    src={album.thumbnailUrl}
+                    alt={album.title}
+                    width={240}
+                    height={240}
+                    loading="lazy"
+                    className="muze-cover-edge aspect-square w-full rounded-md object-cover transition-transform duration-150 group-hover:scale-[1.02]"
+                  />
+                ) : (
+                  <div className="muze-cover-edge aspect-square w-full rounded-md bg-[var(--bg-panel)]" aria-hidden="true" />
+                )}
+                <div className="mt-2.5 truncate text-sm font-semibold text-[var(--text-primary)]">
+                  {album.title}
+                </div>
+                {album.year && (
+                  <div className="truncate text-[13px] tabular-nums text-[var(--text-secondary)]">
+                    {album.year}
+                  </div>
+                )}
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

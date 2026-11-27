@@ -1,0 +1,9 @@
+node_modules/
+dist/
+build/
+.turbo/
+.env
+.env.local
+.DS_Store
+Thumbs.db
+*.log

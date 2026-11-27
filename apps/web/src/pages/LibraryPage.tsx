@@ -1,0 +1,506 @@
+import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { Link, useSearchParams } from "react-router";
+import type { Track } from "@muze/core";
+import { CloseIcon, HeartIcon, PlayIcon, ShuffleIcon } from "../components/Icons.tsx";
+import { PlaylistCover } from "../components/PlaylistCover.tsx";
+import { TrackRow } from "../components/TrackRow.tsx";
+import { usePlayerStore } from "../store/player.ts";
+
+// Keep custom covers small so persisted playlist state fits well within localStorage limits
+function resizeSquareCover(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const size = 320;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("Canvas unavailable");
+
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2;
+        const sy = (img.height - minSide) / 2;
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        resolve(canvas.toDataURL("image/jpeg", 0.82));
+      } catch (err) {
+        reject(err);
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error("Could not read selected image."));
+    };
+    img.src = objectUrl;
+  });
+}
+
+type LibraryTab = "all" | "playlists" | "liked" | "albums";
+
+const TABS: Array<{ id: LibraryTab; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "playlists", label: "Playlists" },
+  { id: "liked", label: "Liked songs" },
+  { id: "albums", label: "Albums" },
+];
+
+export function LibraryPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const likedTracks = usePlayerStore((s) => s.likedTracks);
+  const recentlyPlayed = usePlayerStore((s) => s.recentlyPlayed);
+  const playlists = usePlayerStore((s) => s.playlists);
+  const playQueue = usePlayerStore((s) => s.playQueue);
+  const createPlaylist = usePlayerStore((s) => s.createPlaylist);
+  const updatePlaylist = usePlayerStore((s) => s.updatePlaylist);
+  const deletePlaylist = usePlayerStore((s) => s.deletePlaylist);
+  const removeTrackFromPlaylist = usePlayerStore((s) => s.removeTrackFromPlaylist);
+
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [editCoverUrl, setEditCoverUrl] = useState<string | null>(null);
+  const [coverError, setCoverError] = useState<string | null>(null);
+  const coverInputRef = useRef<HTMLInputElement>(null);
+
+  const activePlaylistId = searchParams.get("playlist");
+  const rawTab = searchParams.get("tab");
+  const activeTab: LibraryTab =
+    rawTab === "playlists" || rawTab === "liked" || rawTab === "albums" ? rawTab : "all";
+
+  const selectedPlaylist = activePlaylistId
+    ? playlists.find((p) => p.id === activePlaylistId) ?? null
+    : null;
+
+  const albums = useMemo(() => {
+    const map = new Map<
+      string,
+      { albumId?: string; name: string; artist: string; cover: string; tracks: Track[] }
+    >();
+    for (const track of [...likedTracks, ...recentlyPlayed]) {
+      const albumName = track.album?.trim() || track.title;
+      const key = `${albumName.toLowerCase()}::${track.artist.toLowerCase()}`;
+      const existing = map.get(key);
+      if (existing) {
+        if (!existing.albumId && track.albumId) existing.albumId = track.albumId;
+        if (!existing.tracks.some((t) => t.id === track.id)) existing.tracks.push(track);
+      } else {
+        map.set(key, {
+          albumId: track.albumId,
+          name: albumName,
+          artist: track.artist,
+          cover: track.thumbnailUrl,
+          tracks: [track],
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [likedTracks, recentlyPlayed]);
+
+  const handleCreatePlaylist = (e: FormEvent) => {
+    e.preventDefault();
+    if (!newName.trim()) return;
+    const id = createPlaylist(newName);
+    setNewName("");
+    setCreating(false);
+    setSearchParams({ playlist: id });
+  };
+
+  const startEditingPlaylist = () => {
+    if (!selectedPlaylist) return;
+    setEditName(selectedPlaylist.name);
+    setEditCoverUrl(selectedPlaylist.coverUrl ?? null);
+    setCoverError(null);
+    setEditing(true);
+  };
+
+  const handleCoverPick = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      setCoverError(null);
+      const dataUrl = await resizeSquareCover(file);
+      setEditCoverUrl(dataUrl);
+    } catch (err) {
+      setCoverError(err instanceof Error ? err.message : "Unable to load cover image.");
+    }
+  };
+
+  const handleSavePlaylist = (e: FormEvent) => {
+    e.preventDefault();
+    if (!selectedPlaylist || !editName.trim()) return;
+    updatePlaylist(selectedPlaylist.id, {
+      name: editName,
+      coverUrl: editCoverUrl,
+    });
+    setEditing(false);
+  };
+
+  if (selectedPlaylist) {
+    return (
+      <div className="flex flex-col gap-7 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
+        <div className="flex items-center justify-between gap-4">
+          <button
+            type="button"
+            onClick={() => {
+              setEditing(false);
+              setSearchParams({ tab: "playlists" });
+            }}
+            className="text-xs font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            Back to Library
+          </button>
+          <div className="flex items-center gap-5">
+            <button
+              type="button"
+              onClick={() => (editing ? setEditing(false) : startEditingPlaylist())}
+              className="text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              {editing ? "Cancel" : "Edit"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                deletePlaylist(selectedPlaylist.id);
+                setSearchParams({ tab: "playlists" });
+              }}
+              className="text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--primary)]"
+            >
+              Delete playlist
+            </button>
+          </div>
+        </div>
+
+        <header className="flex flex-col gap-5 sm:flex-row sm:items-end">
+          <PlaylistCover
+            tracks={selectedPlaylist.tracks}
+            coverUrl={editing ? (editCoverUrl ?? undefined) : selectedPlaylist.coverUrl}
+            sizeClass="h-36 w-36"
+            radiusClass="rounded-xl"
+          />
+          {editing ? (
+            <form onSubmit={handleSavePlaylist} className="flex max-w-md flex-1 flex-col gap-3">
+              <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+                Edit playlist
+              </span>
+              <input
+                type="text"
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                placeholder="Playlist name..."
+                aria-label="Playlist name"
+                autoFocus
+                className="muze-groove rounded-xl bg-[var(--bg-panel)] px-4 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none"
+              />
+              <input
+                ref={coverInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleCoverPick}
+                className="hidden"
+              />
+              <div className="flex flex-wrap items-center gap-4 pt-1">
+                <button
+                  type="submit"
+                  disabled={!editName.trim()}
+                  className="muze-btn-primary rounded-full px-4 py-1.5 text-sm font-semibold"
+                >
+                  Save
+                </button>
+                <button
+                  type="button"
+                  onClick={() => coverInputRef.current?.click()}
+                  className="text-sm font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  Choose cover
+                </button>
+                {editCoverUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setEditCoverUrl(null)}
+                    className="text-sm font-semibold text-[var(--text-secondary)] hover:text-[var(--primary)]"
+                  >
+                    Reset cover
+                  </button>
+                )}
+              </div>
+              {coverError && <p className="text-xs text-[var(--primary)]">{coverError}</p>}
+            </form>
+          ) : (
+            <div className="flex flex-1 flex-col gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+                Playlist
+              </span>
+              <h1 className="text-[30px] font-bold tracking-[-0.03em]">{selectedPlaylist.name}</h1>
+              <span className="text-sm tabular-nums text-[var(--text-secondary)]">
+                {selectedPlaylist.tracks.length} {selectedPlaylist.tracks.length === 1 ? "song" : "songs"}
+              </span>
+              {selectedPlaylist.tracks.length > 0 && (
+                <div className="flex items-center gap-4 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => playQueue(selectedPlaylist.tracks)}
+                    className="muze-btn-primary inline-flex items-center gap-2 rounded-full px-5 py-2 text-sm font-semibold"
+                  >
+                    <PlayIcon className="h-4 w-4" />
+                    <span>Play all</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => playQueue(selectedPlaylist.tracks, { shuffle: true })}
+                    className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    <ShuffleIcon className="h-4 w-4" />
+                    <span>Shuffle</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </header>
+
+        {selectedPlaylist.tracks.length === 0 ? (
+          <div className="flex max-w-md flex-col items-start gap-3">
+            <p className="text-sm text-[var(--text-secondary)]">
+              This playlist is empty. Play a song and open Now Playing to add tracks here.
+            </p>
+            <Link to="/search" className="text-sm font-semibold text-[var(--primary)] hover:underline">
+              Browse songs in Search
+            </Link>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-0.5">
+            {selectedPlaylist.tracks.map((track, idx) => (
+              <div key={track.id} className="flex items-center gap-2">
+                <div className="min-w-0 flex-1">
+                  <TrackRow track={track} index={idx} queue={selectedPlaylist.tracks} />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => removeTrackFromPlaylist(selectedPlaylist.id, track.id)}
+                  aria-label={`Remove ${track.title} from ${selectedPlaylist.name}`}
+                  className="p-2 text-[var(--text-secondary)] hover:text-[var(--primary)]"
+                >
+                  <CloseIcon className="h-4 w-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-8 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
+      <header className="flex flex-col gap-4">
+        <div className="flex items-baseline justify-between gap-4">
+          <h1 className="text-[28px] font-bold tracking-[-0.02em]">Library</h1>
+          <button
+            type="button"
+            onClick={() => setCreating((v) => !v)}
+            className="text-sm font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+          >
+            {creating ? "Cancel" : "+ New playlist"}
+          </button>
+        </div>
+
+        {creating && (
+          <form onSubmit={handleCreatePlaylist} className="flex max-w-md items-center gap-3">
+            <input
+              type="text"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="Playlist name..."
+              autoFocus
+              className="muze-groove flex-1 rounded-xl bg-[var(--bg-panel)] px-4 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={!newName.trim()}
+              className="muze-btn-primary rounded-full px-4 py-2 text-sm font-semibold"
+            >
+              Create
+            </button>
+          </form>
+        )}
+
+        <div className="flex items-center gap-6 text-sm font-semibold">
+          {TABS.map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setSearchParams(tab.id === "all" ? {} : { tab: tab.id })}
+                className={`relative pb-1.5 transition-colors ${
+                  active
+                    ? "text-[var(--primary)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {tab.label}
+                {active && (
+                  <span className="absolute right-0 bottom-0 left-0 h-[2px] rounded-full bg-[var(--primary)]" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </header>
+
+      {(activeTab === "all" || activeTab === "playlists") && (
+        <section className="flex flex-col gap-4">
+          <h2 className="text-[18px] font-bold tracking-[-0.02em]">Playlists</h2>
+          <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
+            <button
+              type="button"
+              onClick={() => setSearchParams({ tab: "liked" })}
+              className="group text-left"
+            >
+              <div className="muze-cover-edge flex aspect-square w-full items-center justify-center rounded-md bg-[#3d1c12] text-[#f6ede4] transition-transform duration-150 group-hover:scale-[1.02]">
+                <HeartIcon className="h-10 w-10" filled />
+              </div>
+              <div className="mt-2.5 truncate text-sm font-semibold text-[var(--text-primary)]">
+                Liked songs
+              </div>
+              <div className="text-[13px] tabular-nums text-[var(--text-secondary)]">
+                {likedTracks.length} {likedTracks.length === 1 ? "song" : "songs"}
+              </div>
+            </button>
+
+            {playlists.map((playlist) => (
+              <button
+                key={playlist.id}
+                type="button"
+                onClick={() => setSearchParams({ playlist: playlist.id })}
+                className="group text-left"
+              >
+                <div className="transition-transform duration-150 group-hover:scale-[1.02]">
+                  <PlaylistCover
+                    tracks={playlist.tracks}
+                    coverUrl={playlist.coverUrl}
+                    sizeClass="aspect-square w-full"
+                  />
+                </div>
+                <div className="mt-2.5 truncate text-sm font-semibold text-[var(--text-primary)]">
+                  {playlist.name}
+                </div>
+                <div className="text-[13px] tabular-nums text-[var(--text-secondary)]">
+                  {playlist.tracks.length} {playlist.tracks.length === 1 ? "song" : "songs"}
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {(activeTab === "all" || activeTab === "liked") && (
+        <section className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-baseline gap-2.5">
+              <h2 className="text-[18px] font-bold tracking-[-0.02em]">Liked songs</h2>
+              <span className="text-xs font-medium tabular-nums text-[var(--text-secondary)]">
+                {likedTracks.length}
+              </span>
+            </div>
+            {likedTracks.length > 0 && (
+              <div className="flex items-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => playQueue(likedTracks, { shuffle: true })}
+                  className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <ShuffleIcon className="h-4 w-4" />
+                  <span>Shuffle</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => playQueue(likedTracks)}
+                  className="muze-btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold"
+                >
+                  <PlayIcon className="h-4 w-4" />
+                  <span>Play all</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {likedTracks.length === 0 ? (
+            <div className="flex max-w-md flex-col items-start gap-2">
+              <p className="text-sm text-[var(--text-secondary)]">
+                Songs you like appear here and stay saved locally in your browser.
+              </p>
+              <Link to="/search" className="text-sm font-semibold text-[var(--primary)] hover:underline">
+                Find songs in Search
+              </Link>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-0.5">
+              {likedTracks.map((track, idx) => (
+                <TrackRow key={track.id} track={track} index={idx} queue={likedTracks} />
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {activeTab === "albums" && (
+        <section className="flex flex-col gap-4">
+          <h2 className="text-[18px] font-bold tracking-[-0.02em]">Albums</h2>
+          {albums.length === 0 ? (
+            <p className="text-sm text-[var(--text-secondary)]">
+              Play or like songs to populate your local album collection.
+            </p>
+          ) : (
+            <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
+              {albums.map((album) => {
+                const body = (
+                  <>
+                    <img
+                      src={album.cover}
+                      alt={album.name}
+                      width={240}
+                      height={240}
+                      loading="lazy"
+                      className="muze-cover-edge aspect-square w-full rounded-md object-cover transition-transform duration-150 group-hover:scale-[1.02]"
+                    />
+                    <div className="mt-2.5 truncate text-sm font-semibold text-[var(--text-primary)]">
+                      {album.name}
+                    </div>
+                    <div className="truncate text-[13px] text-[var(--text-secondary)]">
+                      {album.artist}
+                    </div>
+                  </>
+                );
+                return album.albumId ? (
+                  <Link
+                    key={`${album.name}-${album.artist}`}
+                    to={`/album/${encodeURIComponent(album.albumId)}`}
+                    className="group text-left"
+                  >
+                    {body}
+                  </Link>
+                ) : (
+                  <button
+                    key={`${album.name}-${album.artist}`}
+                    type="button"
+                    onClick={() => playQueue(album.tracks)}
+                    className="group text-left"
+                  >
+                    {body}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}

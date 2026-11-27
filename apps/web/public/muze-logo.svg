@@ -1,0 +1,17 @@
+<svg width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <clipPath id="muze-logo-clip">
+      <rect width="28" height="28" rx="6" />
+    </clipPath>
+    <radialGradient id="muze-logo-halo" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="matrix(11 0 0 11 14 14)">
+      <stop offset="0" stop-color="#E38B5D" stop-opacity="0.502" />
+      <stop offset="1" stop-color="#E38B5D" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  <g clip-path="url(#muze-logo-clip)">
+    <rect width="28" height="28" rx="6" fill="#18110D" />
+    <circle cx="14" cy="14" r="11" fill="url(#muze-logo-halo)" />
+    <path transform="translate(6 5.53)" d="M0 14.078C0 11.856 1.536 10.549 3.2 10.941L3.2 1.922C3.2 -0.039 4.992 -0.693 6.272 0.876L9.6 5.32L12.928 0.876C14.208 -0.693 16 -0.039 16 1.922L16 14.078C16 16.301 14.208 18 12.032 18C9.984 18 8.448 16.431 8.448 14.471C8.448 12.379 10.112 10.941 12.16 11.333L12.16 6.105L9.6 9.503L7.04 6.105L7.04 14.078C7.04 16.301 5.248 18 3.072 18C1.152 18 0 16.301 0 14.078Z" fill="#F6EDE4" />
+    <rect x="0.5" y="0.5" width="27" height="27" rx="5.5" stroke="#FFFFFF" stroke-opacity="0.08" />
+  </g>
+</svg>

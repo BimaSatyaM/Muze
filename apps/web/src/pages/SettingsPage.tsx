@@ -19,6 +19,7 @@ export function SettingsPage() {
   const palette = usePlayerStore((s) => s.palette);
   const theme = usePlayerStore((s) => s.theme);
   const reduceGlass = usePlayerStore((s) => s.reduceGlass);
+  const autoplay = usePlayerStore((s) => s.autoplay);
   const spicyLyricsKey = usePlayerStore((s) => s.spicyLyricsKey);
   const likedTracks = usePlayerStore((s) => s.likedTracks);
   const playlists = usePlayerStore((s) => s.playlists);
@@ -27,6 +28,7 @@ export function SettingsPage() {
   const setPalette = usePlayerStore((s) => s.setPalette);
   const setTheme = usePlayerStore((s) => s.setTheme);
   const setReduceGlass = usePlayerStore((s) => s.setReduceGlass);
+  const setAutoplay = usePlayerStore((s) => s.setAutoplay);
   const setSpicyLyricsKey = usePlayerStore((s) => s.setSpicyLyricsKey);
   const clearRecentlyPlayed = usePlayerStore((s) => s.clearRecentlyPlayed);
 
@@ -46,8 +48,9 @@ export function SettingsPage() {
   ];
 
   return (
-    <div className="flex max-w-2xl flex-col gap-9 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
-      <h1 className="text-[28px] font-bold tracking-[-0.02em]">Settings</h1>
+    <div className="muze-right-pad px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
+      <div className="flex max-w-2xl flex-col gap-9">
+        <h1 className="text-[28px] font-bold tracking-[-0.02em]">Settings</h1>
 
       <section className="flex flex-col gap-5">
         <h2 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
@@ -139,6 +142,38 @@ export function SettingsPage() {
             <span
               className={`h-5 w-5 rounded-full bg-white shadow transition-transform ${
                 reduceGlass ? "translate-x-5" : "translate-x-0"
+              }`}
+            />
+          </button>
+        </div>
+      </section>
+
+      <section className="flex flex-col gap-5">
+        <h2 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+          Playback
+        </h2>
+
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <div className="text-sm font-semibold text-[var(--text-primary)]">
+              Autoplay similar songs
+            </div>
+            <div className="text-[13px] text-[var(--text-secondary)]">
+              Automatically queues matching-vibe tracks when starting from Search, Home, or finishing a playlist.
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoplay}
+            onClick={() => setAutoplay(!autoplay)}
+            className={`relative flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${
+              autoplay ? "bg-[var(--primary)]" : "muze-groove"
+            }`}
+          >
+            <span
+              className={`h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                autoplay ? "translate-x-5" : "translate-x-0"
               }`}
             />
           </button>
@@ -257,6 +292,7 @@ export function SettingsPage() {
           </div>
         </div>
       </section>
+      </div>
     </div>
   );
 }

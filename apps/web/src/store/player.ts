@@ -1,14 +1,19 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import type { Playlist, Track } from "@muze/core";
+import { upgradeThumbnailUrl, type Playlist, type Track } from "@muze/core";
 
 export type RepeatMode = "off" | "all" | "one";
 export type ThemeMode = "dark" | "light";
 export type PaletteFamily = "terracotta" | "periwinkle" | "sage";
+export interface QueueContext {
+  name: string;
+  playlistId?: string;
+}
 
 interface PlayerState {
   queue: Track[];
   queueIndex: number;
+  queueContext: QueueContext | null;
   currentTrack: Track | null;
   isPlaying: boolean;
   isLoading: boolean;
@@ -16,6 +21,8 @@ interface PlayerState {
   volume: number;
   shuffle: boolean;
   repeat: RepeatMode;
+  autoplay: boolean;
+  nowPlayingOpen: boolean;
   fullscreenLyricsOpen: boolean;
 
   likedTracks: Track[];
@@ -27,13 +34,14 @@ interface PlayerState {
   reduceGlass: boolean;
   spicyLyricsKey: string;
 
-  playTrack: (track: Track, queue?: Track[]) => void;
-  playQueue: (tracks: Track[], options?: { shuffle?: boolean }) => void;
+  playTrack: (track: Track, queue?: Track[], context?: QueueContext | null) => void;
+  playQueue: (tracks: Track[], options?: { shuffle?: boolean; context?: QueueContext | null }) => void;
   playQueueIndex: (index: number) => void;
   addToQueue: (track: Track) => void;
   removeFromQueue: (index: number) => void;
   moveQueueItem: (fromIndex: number, toIndex: number) => void;
   clearUpcomingQueue: () => void;
+  appendRadioTracks: (seedTrackId: string, tracks: Track[]) => void;
   togglePlay: () => void;
   setPlaying: (playing: boolean) => void;
   setLoading: (loading: boolean) => void;
@@ -43,6 +51,9 @@ interface PlayerState {
   setVolume: (volume: number) => void;
   toggleShuffle: () => void;
   cycleRepeat: () => void;
+  setAutoplay: (autoplay: boolean) => void;
+  setNowPlayingOpen: (open: boolean) => void;
+  toggleNowPlaying: () => void;
   setFullscreenLyricsOpen: (open: boolean) => void;
   toggleFullscreenLyrics: () => void;
   toggleLike: (track: Track) => void;
@@ -65,12 +76,18 @@ function makePlaylistId(): string {
   return `pl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
+function normalizeTrack(track: Track): Track {
+  const hd = upgradeThumbnailUrl(track.thumbnailUrl);
+  return hd === track.thumbnailUrl ? track : { ...track, thumbnailUrl: hd };
+}
+
 // shortcut: localStorage holds Phase 1 local library (~5MB cap); upgrade to IndexedDB when playlists grow and offline caching starts
 export const usePlayerStore = create<PlayerState>()(
   persist(
     (set, get) => ({
       queue: [],
       queueIndex: -1,
+      queueContext: null,
       currentTrack: null,
       isPlaying: false,
       isLoading: false,
@@ -78,6 +95,8 @@ export const usePlayerStore = create<PlayerState>()(
       volume: 0.75,
       shuffle: false,
       repeat: "off",
+      autoplay: true,
+      nowPlayingOpen: false,
       fullscreenLyricsOpen: false,
 
       likedTracks: [],
@@ -89,8 +108,9 @@ export const usePlayerStore = create<PlayerState>()(
       reduceGlass: false,
       spicyLyricsKey: "",
 
-      playTrack: (track, queue) => {
-        const nextQueue = queue && queue.length > 0 ? queue : [track];
+      playTrack: (rawTrack, queue, context) => {
+        const track = normalizeTrack(rawTrack);
+        const nextQueue = (queue && queue.length > 0 ? queue : [track]).map(normalizeTrack);
         const idx = Math.max(
           0,
           nextQueue.findIndex((t) => t.id === track.id),
@@ -103,6 +123,7 @@ export const usePlayerStore = create<PlayerState>()(
         set({
           queue: nextQueue,
           queueIndex: idx,
+          queueContext: context ?? null,
           currentTrack: track,
           isPlaying: true,
           isLoading: true,
@@ -118,7 +139,7 @@ export const usePlayerStore = create<PlayerState>()(
         const startTrack = tracks[idx];
         if (!startTrack) return;
         set({ shuffle });
-        get().playTrack(startTrack, tracks);
+        get().playTrack(startTrack, tracks, options?.context ?? null);
       },
 
       playQueueIndex: (index) => {
@@ -139,8 +160,9 @@ export const usePlayerStore = create<PlayerState>()(
         });
       },
 
-      addToQueue: (track) =>
+      addToQueue: (rawTrack) =>
         set((s) => {
+          const track = normalizeTrack(rawTrack);
           if (!s.currentTrack) {
             return {
               queue: [track],
@@ -166,7 +188,14 @@ export const usePlayerStore = create<PlayerState>()(
           }
           if (index === s.queueIndex) {
             if (nextQueue.length === 0) {
-              return { queue: [], queueIndex: -1, currentTrack: null, isPlaying: false, isLoading: false };
+              return {
+                queue: [],
+                queueIndex: -1,
+                queueContext: null,
+                currentTrack: null,
+                isPlaying: false,
+                isLoading: false,
+              };
             }
             const nextIdx = Math.min(index, nextQueue.length - 1);
             const nextTrack = nextQueue[nextIdx];
@@ -207,6 +236,15 @@ export const usePlayerStore = create<PlayerState>()(
         set((s) => ({
           queue: s.queueIndex >= 0 ? s.queue.slice(0, s.queueIndex + 1) : [],
         })),
+
+      appendRadioTracks: (seedTrackId, tracks) =>
+        set((s) => {
+          if (s.currentTrack?.id !== seedTrackId || tracks.length === 0) return s;
+          const seen = new Set(s.queue.map((t) => t.id));
+          const additions = tracks.map(normalizeTrack).filter((t) => !seen.has(t.id));
+          if (additions.length === 0) return s;
+          return { queue: [...s.queue, ...additions] };
+        }),
 
       togglePlay: () => {
         if (!get().currentTrack) return;
@@ -272,11 +310,15 @@ export const usePlayerStore = create<PlayerState>()(
         set((s) => ({
           repeat: s.repeat === "off" ? "all" : s.repeat === "all" ? "one" : "off",
         })),
+      setAutoplay: (autoplay) => set({ autoplay }),
+      setNowPlayingOpen: (nowPlayingOpen) => set({ nowPlayingOpen }),
+      toggleNowPlaying: () => set((s) => ({ nowPlayingOpen: !s.nowPlayingOpen })),
       setFullscreenLyricsOpen: (fullscreenLyricsOpen) => set({ fullscreenLyricsOpen }),
       toggleFullscreenLyrics: () => set((s) => ({ fullscreenLyricsOpen: !s.fullscreenLyricsOpen })),
 
-      toggleLike: (track) =>
+      toggleLike: (rawTrack) =>
         set((s) => {
+          const track = normalizeTrack(rawTrack);
           const exists = s.likedTracks.some((t) => t.id === track.id);
           return {
             likedTracks: exists
@@ -301,6 +343,7 @@ export const usePlayerStore = create<PlayerState>()(
       deletePlaylist: (id) =>
         set((s) => ({
           playlists: s.playlists.filter((p) => p.id !== id),
+          queueContext: s.queueContext?.playlistId === id ? null : s.queueContext,
         })),
 
       updatePlaylist: (id, patch) =>
@@ -323,14 +366,17 @@ export const usePlayerStore = create<PlayerState>()(
           }),
         })),
 
-      addTrackToPlaylist: (playlistId, track) =>
-        set((s) => ({
-          playlists: s.playlists.map((p) => {
-            if (p.id !== playlistId) return p;
-            if (p.tracks.some((t) => t.id === track.id)) return p;
-            return { ...p, tracks: [...p.tracks, track], updatedAt: Date.now() };
-          }),
-        })),
+      addTrackToPlaylist: (playlistId, rawTrack) =>
+        set((s) => {
+          const track = normalizeTrack(rawTrack);
+          return {
+            playlists: s.playlists.map((p) => {
+              if (p.id !== playlistId) return p;
+              if (p.tracks.some((t) => t.id === track.id)) return p;
+              return { ...p, tracks: [...p.tracks, track], updatedAt: Date.now() };
+            }),
+          };
+        }),
 
       removeTrackFromPlaylist: (playlistId, trackId) =>
         set((s) => ({
@@ -370,7 +416,28 @@ export const usePlayerStore = create<PlayerState>()(
     }),
     {
       name: "muze-storage",
+      merge: (persistedState, currentState) => {
+        const saved = (persistedState ?? {}) as Partial<PlayerState>;
+        return {
+          ...currentState,
+          ...saved,
+          likedTracks: Array.isArray(saved.likedTracks)
+            ? saved.likedTracks.map(normalizeTrack)
+            : currentState.likedTracks,
+          recentlyPlayed: Array.isArray(saved.recentlyPlayed)
+            ? saved.recentlyPlayed.map(normalizeTrack)
+            : currentState.recentlyPlayed,
+          playlists: Array.isArray(saved.playlists)
+            ? saved.playlists.map((p) => ({
+                ...p,
+                tracks: Array.isArray(p.tracks) ? p.tracks.map(normalizeTrack) : [],
+              }))
+            : currentState.playlists,
+        };
+      },
       partialize: (state) => ({
+        autoplay: state.autoplay,
+        nowPlayingOpen: state.nowPlayingOpen,
         likedTracks: state.likedTracks,
         recentlyPlayed: state.recentlyPlayed,
         playlists: state.playlists,

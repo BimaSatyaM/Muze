@@ -4,6 +4,7 @@ import type { Track } from "@muze/core";
 import { CloseIcon, HeartIcon, PlayIcon, ShuffleIcon } from "../components/Icons.tsx";
 import { PlaylistCover } from "../components/PlaylistCover.tsx";
 import { TrackRow } from "../components/TrackRow.tsx";
+import { handleCoverError } from "../lib/cover.ts";
 import { usePlayerStore } from "../store/player.ts";
 
 // Keep custom covers small so persisted playlist state fits well within localStorage limits
@@ -143,7 +144,7 @@ export function LibraryPage() {
 
   if (selectedPlaylist) {
     return (
-      <div className="flex flex-col gap-7 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
+      <div className="muze-right-pad flex flex-col gap-7 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
         <div className="flex items-center justify-between gap-4">
           <button
             type="button"
@@ -244,7 +245,11 @@ export function LibraryPage() {
                 <div className="flex items-center gap-4 pt-1">
                   <button
                     type="button"
-                    onClick={() => playQueue(selectedPlaylist.tracks)}
+                    onClick={() =>
+                      playQueue(selectedPlaylist.tracks, {
+                        context: { name: selectedPlaylist.name, playlistId: selectedPlaylist.id },
+                      })
+                    }
                     className="muze-btn-primary inline-flex items-center gap-2 rounded-full px-5 py-2 text-sm font-semibold"
                   >
                     <PlayIcon className="h-4 w-4" />
@@ -252,7 +257,12 @@ export function LibraryPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => playQueue(selectedPlaylist.tracks, { shuffle: true })}
+                    onClick={() =>
+                      playQueue(selectedPlaylist.tracks, {
+                        shuffle: true,
+                        context: { name: selectedPlaylist.name, playlistId: selectedPlaylist.id },
+                      })
+                    }
                     className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   >
                     <ShuffleIcon className="h-4 w-4" />
@@ -278,7 +288,12 @@ export function LibraryPage() {
             {selectedPlaylist.tracks.map((track, idx) => (
               <div key={track.id} className="flex items-center gap-2">
                 <div className="min-w-0 flex-1">
-                  <TrackRow track={track} index={idx} queue={selectedPlaylist.tracks} />
+                  <TrackRow
+                    track={track}
+                    index={idx}
+                    queue={selectedPlaylist.tracks}
+                    context={{ name: selectedPlaylist.name, playlistId: selectedPlaylist.id }}
+                  />
                 </div>
                 <button
                   type="button"
@@ -297,7 +312,7 @@ export function LibraryPage() {
   }
 
   return (
-    <div className="flex flex-col gap-8 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
+    <div className="muze-right-pad flex flex-col gap-8 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
       <header className="flex flex-col gap-4">
         <div className="flex items-baseline justify-between gap-4">
           <h1 className="text-[28px] font-bold tracking-[-0.02em]">Library</h1>
@@ -413,7 +428,9 @@ export function LibraryPage() {
               <div className="flex items-center gap-4">
                 <button
                   type="button"
-                  onClick={() => playQueue(likedTracks, { shuffle: true })}
+                  onClick={() =>
+                    playQueue(likedTracks, { shuffle: true, context: { name: "Liked songs" } })
+                  }
                   className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
                   <ShuffleIcon className="h-4 w-4" />
@@ -421,7 +438,7 @@ export function LibraryPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => playQueue(likedTracks)}
+                  onClick={() => playQueue(likedTracks, { context: { name: "Liked songs" } })}
                   className="muze-btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold"
                 >
                   <PlayIcon className="h-4 w-4" />
@@ -443,7 +460,13 @@ export function LibraryPage() {
           ) : (
             <div className="flex flex-col gap-0.5">
               {likedTracks.map((track, idx) => (
-                <TrackRow key={track.id} track={track} index={idx} queue={likedTracks} />
+                <TrackRow
+                  key={track.id}
+                  track={track}
+                  index={idx}
+                  queue={likedTracks}
+                  context={{ name: "Liked songs" }}
+                />
               ))}
             </div>
           )}
@@ -468,6 +491,7 @@ export function LibraryPage() {
                       width={240}
                       height={240}
                       loading="lazy"
+                      onError={handleCoverError}
                       className="muze-cover-edge aspect-square w-full rounded-md object-cover transition-transform duration-150 group-hover:scale-[1.02]"
                     />
                     <div className="mt-2.5 truncate text-sm font-semibold text-[var(--text-primary)]">

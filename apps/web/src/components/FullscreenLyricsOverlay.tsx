@@ -24,6 +24,7 @@ export function FullscreenLyricsOverlay() {
   const setFullscreenLyricsOpen = usePlayerStore((s) => s.setFullscreenLyricsOpen);
 
   const [activeIndex, setActiveIndex] = useState(-1);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const lineRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const lastScrolledLineRef = useRef(-1);
 
@@ -31,6 +32,7 @@ export function FullscreenLyricsOverlay() {
 
   useEffect(() => {
     lastScrolledLineRef.current = -1;
+    scrollContainerRef.current?.scrollTo({ top: 0 });
     if (!lyrics || lyrics.syncType === "plain") {
       setActiveIndex(-1);
       return;
@@ -44,14 +46,27 @@ export function FullscreenLyricsOverlay() {
   useEffect(() => {
     if (activeIndex < 0 || activeIndex === lastScrolledLineRef.current) return;
     lastScrolledLineRef.current = activeIndex;
-    lineRefs.current[activeIndex]?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const container = scrollContainerRef.current;
+    const lineEl = lineRefs.current[activeIndex];
+    if (!container || !lineEl) return;
+
+    const containerRect = container.getBoundingClientRect();
+    const lineRect = lineEl.getBoundingClientRect();
+    const currentOffset = lineRect.top - containerRect.top + container.scrollTop;
+    // Center slightly above midpoint so the active line clears the floating dock
+    const targetTop = currentOffset - container.clientHeight * 0.4 + lineRect.height / 2;
+    const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    container.scrollTo({
+      top: Math.min(maxTop, Math.max(0, targetTop)),
+      behavior: "smooth",
+    });
   }, [activeIndex]);
 
   return (
     <div
       role="dialog"
       aria-label="Fullscreen lyrics"
-      className="fixed inset-0 z-40 flex flex-col overflow-hidden bg-[var(--bg-main)]"
+      className="fixed inset-0 z-40 flex flex-col overflow-clip bg-[var(--bg-main)]"
     >
       {currentTrack && (
         <img
@@ -66,7 +81,7 @@ export function FullscreenLyricsOverlay() {
         className="pointer-events-none absolute inset-0 bg-[var(--scrim)]"
       />
 
-      <header className="relative flex items-center justify-between gap-4 px-8 pt-7 pb-4 md:px-14">
+      <header className="relative z-10 flex shrink-0 items-center justify-between gap-4 px-8 pt-7 pb-4 md:pr-14 md:pl-[268px]">
         {currentTrack ? (
           <div className="flex min-w-0 items-center gap-3.5">
             <img
@@ -100,7 +115,10 @@ export function FullscreenLyricsOverlay() {
         </button>
       </header>
 
-      <div className="relative flex-1 overflow-y-auto px-8 pt-6 pb-40 md:px-24">
+      <div
+        ref={scrollContainerRef}
+        className="muze-lyrics-scroll relative min-h-0 flex-1 overflow-y-auto px-8 pt-16 pb-56 md:pr-14 md:pl-[268px]"
+      >
         <div className="mx-auto flex max-w-3xl flex-col gap-5">
           {!currentTrack && (
             <p className="text-lg font-medium text-[var(--text-secondary)]">

@@ -1,6 +1,9 @@
+import { useEffect, useRef } from "react";
 import { Link } from "react-router";
 import { formatTime, type Track } from "@muze/core";
-import { usePlayerStore } from "../store/player.ts";
+import { prepareTrack } from "../lib/api.ts";
+import { handleCoverError } from "../lib/cover.ts";
+import { usePlayerStore, type QueueContext } from "../store/player.ts";
 import { EqualizerIcon, HeartIcon, PlusIcon } from "./Icons.tsx";
 
 interface TrackRowProps {
@@ -8,9 +11,10 @@ interface TrackRowProps {
   index: number;
   queue: Track[];
   compact?: boolean;
+  context?: QueueContext;
 }
 
-export function TrackRow({ track, index, queue, compact = false }: TrackRowProps) {
+export function TrackRow({ track, index, queue, compact = false, context }: TrackRowProps) {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const likedTracks = usePlayerStore((s) => s.likedTracks);
   const playTrack = usePlayerStore((s) => s.playTrack);
@@ -19,9 +23,36 @@ export function TrackRow({ track, index, queue, compact = false }: TrackRowProps
 
   const isCurrent = currentTrack?.id === track.id;
   const isLiked = likedTracks.some((t) => t.id === track.id);
+  const hoverTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+      }
+    };
+  }, []);
+
+  const schedulePrepare = () => {
+    if (hoverTimerRef.current !== null) return;
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      prepareTrack(track.sourceId);
+    }, 80);
+  };
+
+  const cancelPrepare = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  };
 
   return (
     <div
+      onMouseEnter={schedulePrepare}
+      onMouseLeave={cancelPrepare}
+      onPointerDown={() => prepareTrack(track.sourceId)}
       className={`group grid items-center gap-3.5 rounded-lg px-3 py-2 transition-colors ${
         compact
           ? "grid-cols-[24px_40px_1fr_auto_44px]"
@@ -38,7 +69,7 @@ export function TrackRow({ track, index, queue, compact = false }: TrackRowProps
 
       <button
         type="button"
-        onClick={() => playTrack(track, queue)}
+        onClick={() => playTrack(track, queue, context)}
         aria-label={`Play ${track.title} by ${track.artist}`}
         className="text-left"
       >
@@ -48,6 +79,7 @@ export function TrackRow({ track, index, queue, compact = false }: TrackRowProps
           width={compact ? 40 : 44}
           height={compact ? 40 : 44}
           loading="lazy"
+          onError={handleCoverError}
           className={`muze-cover-edge rounded object-cover ${compact ? "h-10 w-10" : "h-11 w-11"}`}
         />
       </button>
@@ -55,7 +87,7 @@ export function TrackRow({ track, index, queue, compact = false }: TrackRowProps
       <div className="min-w-0">
         <button
           type="button"
-          onClick={() => playTrack(track, queue)}
+          onClick={() => playTrack(track, queue, context)}
           className={`block w-full truncate text-left text-sm font-semibold ${
             isCurrent ? "text-[var(--primary)]" : "text-[var(--text-primary)]"
           }`}

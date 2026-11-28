@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
-import { useLocation, useNavigate } from "react-router";
 import { formatTime } from "@muze/core";
 import { audioEngine } from "../lib/audio.ts";
+import { handleCoverError } from "../lib/cover.ts";
 import { usePlayerStore } from "../store/player.ts";
 import {
   HeadphonesLyricsIcon,
@@ -18,9 +18,6 @@ import {
 } from "./Icons.tsx";
 
 export function PlayerDock() {
-  const navigate = useNavigate();
-  const location = useLocation();
-
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const isLoading = usePlayerStore((s) => s.isLoading);
@@ -28,6 +25,7 @@ export function PlayerDock() {
   const volume = usePlayerStore((s) => s.volume);
   const shuffle = usePlayerStore((s) => s.shuffle);
   const repeat = usePlayerStore((s) => s.repeat);
+  const nowPlayingOpen = usePlayerStore((s) => s.nowPlayingOpen);
   const fullscreenLyricsOpen = usePlayerStore((s) => s.fullscreenLyricsOpen);
   const likedTracks = usePlayerStore((s) => s.likedTracks);
 
@@ -36,6 +34,8 @@ export function PlayerDock() {
   const setVolume = usePlayerStore((s) => s.setVolume);
   const toggleShuffle = usePlayerStore((s) => s.toggleShuffle);
   const cycleRepeat = usePlayerStore((s) => s.cycleRepeat);
+  const setNowPlayingOpen = usePlayerStore((s) => s.setNowPlayingOpen);
+  const toggleNowPlaying = usePlayerStore((s) => s.toggleNowPlaying);
   const toggleFullscreenLyrics = usePlayerStore((s) => s.toggleFullscreenLyrics);
   const setFullscreenLyricsOpen = usePlayerStore((s) => s.setFullscreenLyricsOpen);
   const toggleLike = usePlayerStore((s) => s.toggleLike);
@@ -52,7 +52,6 @@ export function PlayerDock() {
   const draggingRef = useRef(false);
   const dragSeekSecRef = useRef(0);
 
-  const isNowPlayingRoute = location.pathname === "/now-playing";
   const isLiked = currentTrack ? likedTracks.some((t) => t.id === currentTrack.id) : false;
 
   useEffect(() => {
@@ -101,12 +100,12 @@ export function PlayerDock() {
   };
 
   const handleOpenNowPlaying = () => {
-    if (fullscreenLyricsOpen) setFullscreenLyricsOpen(false);
-    if (isNowPlayingRoute && !fullscreenLyricsOpen) {
-      navigate(-1);
-    } else {
-      navigate("/now-playing");
+    if (fullscreenLyricsOpen) {
+      setFullscreenLyricsOpen(false);
+      setNowPlayingOpen(true);
+      return;
     }
+    toggleNowPlaying();
   };
 
   return (
@@ -129,6 +128,7 @@ export function PlayerDock() {
                 alt={currentTrack.title}
                 width={52}
                 height={52}
+                onError={handleCoverError}
                 className="muze-cover-edge h-[52px] w-[52px] shrink-0 rounded-md object-cover"
               />
               <div className="min-w-0">
@@ -275,10 +275,10 @@ export function PlayerDock() {
           type="button"
           onClick={handleOpenNowPlaying}
           aria-label="Now Playing view"
-          aria-pressed={isNowPlayingRoute && !fullscreenLyricsOpen}
+          aria-pressed={nowPlayingOpen && !fullscreenLyricsOpen}
           title="Now Playing view"
           className={`transition-colors ${
-            isNowPlayingRoute && !fullscreenLyricsOpen
+            nowPlayingOpen && !fullscreenLyricsOpen
               ? "text-[var(--primary)]"
               : "hover:text-[var(--text-primary)]"
           }`}

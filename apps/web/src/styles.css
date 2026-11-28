@@ -26,6 +26,7 @@
   --lyrics-pill-bg: color-mix(in srgb, var(--primary) 16%, transparent);
   --lyric-sung: var(--text-primary);
   --lyric-glow: color-mix(in srgb, var(--text-primary) 55%, var(--primary));
+  --ambient-opacity: 0.36;
   color-scheme: dark;
 }
 
@@ -54,6 +55,7 @@
   --lyrics-pill-bg: color-mix(in srgb, var(--primary) 14%, transparent);
   --lyric-sung: var(--primary);
   --lyric-glow: color-mix(in srgb, var(--primary) 35%, transparent);
+  --ambient-opacity: 0.2;
   color-scheme: light;
 }
 
@@ -165,6 +167,15 @@
     outline: 2px solid var(--primary);
     outline-offset: 2px;
   }
+
+  * {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  *::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 @layer components {
@@ -263,5 +274,45 @@
 
   .muze-lyric-word-held {
     filter: drop-shadow(0 0 var(--word-g, 0px) var(--lyric-glow));
+  }
+
+  .muze-lyrics-scroll {
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      #000 56px,
+      #000 calc(100% - 168px),
+      transparent calc(100% - 104px)
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      #000 56px,
+      #000 calc(100% - 168px),
+      transparent calc(100% - 104px)
+    );
+  }
+
+  .muze-panel-scroll {
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      #000 20px,
+      #000 calc(100% - 18px),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      #000 20px,
+      #000 calc(100% - 18px),
+      transparent 100%
+    );
+  }
+}
+
+@media (min-width: 1024px) {
+  .now-playing-open .muze-right-pad {
+    padding-right: 364px;
   }
 }

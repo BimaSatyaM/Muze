@@ -1,4 +1,5 @@
-import { getStreamUrl } from "./api.ts";
+import { upgradeThumbnailUrl } from "@muze/core";
+import { getStreamUrl, getTrackRadio, prepareTrack } from "./api.ts";
 import { usePlayerStore } from "../store/player.ts";
 
 type TimeListener = (currentTime: number, duration: number) => void;
@@ -19,6 +20,7 @@ class AudioEngine {
   private unsubStore: () => void;
   private smoothSec = 0;
   private lastTickTime = 0;
+  private radioSeedId: string | null = null;
 
   constructor() {
     this.audio.preload = "auto";
@@ -114,7 +116,11 @@ class AudioEngine {
         if (state.currentTrack) {
           this.loadAndPlay(state.currentTrack.sourceId);
           this.updateMediaSession();
+          const nextUp = state.queue[state.queueIndex + 1];
+          if (nextUp) prepareTrack(nextUp.sourceId);
+          this.fillRadioIfNeeded();
         } else {
+          this.radioSeedId = null;
           this.audio.pause();
           this.audio.removeAttribute("src");
           this.audio.load();
@@ -124,6 +130,15 @@ class AudioEngine {
           this.emit(0);
         }
         return;
+      }
+
+      if (state.queue !== prev.queue && state.queueIndex >= 0) {
+        const nextUp = state.queue[state.queueIndex + 1];
+        if (nextUp) prepareTrack(nextUp.sourceId);
+      }
+
+      if (state.autoplay && (!prev.autoplay || (state.repeat === "off" && prev.repeat !== "off"))) {
+        this.fillRadioIfNeeded();
       }
 
       if (state.isPlaying !== prev.isPlaying && this.loadedId) {
@@ -140,6 +155,21 @@ class AudioEngine {
     this.bindMediaSession();
   }
 
+  private fillRadioIfNeeded(): void {
+    const state = usePlayerStore.getState();
+    const track = state.currentTrack;
+    if (!track || !state.autoplay || state.repeat !== "off") return;
+    if (state.queueIndex < state.queue.length - 1) return;
+    if (this.radioSeedId === track.id) return;
+
+    this.radioSeedId = track.id;
+    void getTrackRadio(track.sourceId).then((tracks) => {
+      if (tracks.length > 0) {
+        usePlayerStore.getState().appendRadioTracks(track.id, tracks);
+      }
+    });
+  }
+
   private anchorClock(): void {
     this.smoothSec = this.audio.currentTime || 0;
     this.lastTickTime = performance.now();
@@ -149,7 +179,6 @@ class AudioEngine {
     this.audio.pause();
     this.loadedId = sourceId;
     this.audio.src = getStreamUrl(sourceId);
-    this.audio.load();
     this.smoothSec = 0;
     this.lastTickTime = performance.now();
     this.emit(0);
@@ -204,11 +233,12 @@ class AudioEngine {
   private updateMediaSession(): void {
     const track = usePlayerStore.getState().currentTrack;
     if (!track || !("mediaSession" in navigator)) return;
+    const art = track.thumbnailUrl ? upgradeThumbnailUrl(track.thumbnailUrl) : "";
     navigator.mediaSession.metadata = new MediaMetadata({
       title: track.title,
       artist: track.artist,
       album: track.album ?? "",
-      artwork: track.thumbnailUrl ? [{ src: track.thumbnailUrl }] : [],
+      artwork: art ? [{ src: art }] : [],
     });
   }
 

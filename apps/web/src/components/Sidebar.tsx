@@ -1,4 +1,5 @@
 import { NavLink } from "react-router";
+import { handleCoverError } from "../lib/cover.ts";
 import { usePlayerStore } from "../store/player.ts";
 import { HeartIcon, HomeIcon, LibraryIcon, SearchIcon, SettingsIcon } from "./Icons.tsx";
 import { PlaylistCover } from "./PlaylistCover.tsx";
@@ -15,12 +16,24 @@ export function Sidebar() {
   const playlists = usePlayerStore((s) => s.playlists);
   const queue = usePlayerStore((s) => s.queue);
   const queueIndex = usePlayerStore((s) => s.queueIndex);
+  const fullscreenLyricsOpen = usePlayerStore((s) => s.fullscreenLyricsOpen);
+  const setFullscreenLyricsOpen = usePlayerStore((s) => s.setFullscreenLyricsOpen);
+  const setNowPlayingOpen = usePlayerStore((s) => s.setNowPlayingOpen);
 
   const upcomingCount = queueIndex >= 0 ? Math.max(0, queue.length - queueIndex - 1) : queue.length;
   const nextUp = queueIndex >= 0 ? queue[queueIndex + 1] : queue[0];
+  const closeLyrics = () => setFullscreenLyricsOpen(false);
+  const openNowPlaying = () => {
+    setFullscreenLyricsOpen(false);
+    setNowPlayingOpen(true);
+  };
 
   return (
-    <aside className="muze-glass fixed top-4 left-4 bottom-[120px] z-20 hidden w-[220px] flex-col gap-6 overflow-hidden rounded-2xl px-5 py-6 md:flex">
+    <aside
+      className={`muze-glass fixed top-4 left-4 bottom-[120px] z-50 hidden w-[220px] flex-col gap-6 overflow-hidden rounded-2xl px-5 py-6 md:flex ${
+        fullscreenLyricsOpen ? "muze-glass-fullscreen" : ""
+      }`}
+    >
       <div className="relative flex items-center gap-2.5">
         <img
           src="/muze-logo.svg"
@@ -40,6 +53,7 @@ export function Sidebar() {
             key={to}
             to={to}
             end={end}
+            onClick={closeLyrics}
             className={({ isActive }) =>
               `flex items-center gap-3.5 rounded-[10px] px-2.5 py-2.5 text-[15px] font-medium transition-colors ${
                 isActive
@@ -61,6 +75,7 @@ export function Sidebar() {
         <div className="flex flex-col gap-2.5 text-[13.5px]">
           <NavLink
             to="/library?tab=liked"
+            onClick={closeLyrics}
             className="flex items-center justify-between gap-2 text-[var(--text-primary)] transition-colors hover:text-[var(--primary)]"
           >
             <span className="flex min-w-0 items-center gap-2.5">
@@ -78,6 +93,7 @@ export function Sidebar() {
             <NavLink
               key={playlist.id}
               to={`/library?playlist=${encodeURIComponent(playlist.id)}`}
+              onClick={closeLyrics}
               className="flex items-center justify-between gap-2 text-[var(--text-primary)] transition-colors hover:text-[var(--primary)]"
             >
               <span className="flex min-w-0 items-center gap-2.5">
@@ -109,8 +125,9 @@ export function Sidebar() {
           )}
         </div>
         {nextUp ? (
-          <NavLink
-            to="/now-playing"
+          <button
+            type="button"
+            onClick={openNowPlaying}
             className="group flex items-center gap-2.5 text-left transition-colors"
           >
             <img
@@ -119,6 +136,7 @@ export function Sidebar() {
               width={32}
               height={32}
               loading="lazy"
+              onError={handleCoverError}
               className="muze-cover-edge h-8 w-8 shrink-0 rounded object-cover"
             />
             <div className="min-w-0">
@@ -129,7 +147,7 @@ export function Sidebar() {
                 {nextUp.artist}
               </div>
             </div>
-          </NavLink>
+          </button>
         ) : (
           <p className="text-xs text-[var(--text-secondary)]">Queue is empty</p>
         )}

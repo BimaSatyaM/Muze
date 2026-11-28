@@ -1,11 +1,14 @@
 import { Innertube, Platform, type Types } from "youtubei.js";
-import type {
-  AlbumDetail,
-  AlbumSummary,
-  ArtistDetail,
-  ArtistSummary,
-  SearchResults,
-  Track,
+import {
+  parseYouTubeTrackCredits,
+  upgradeThumbnailUrl,
+  type AlbumDetail,
+  type AlbumSummary,
+  type ArtistDetail,
+  type ArtistSummary,
+  type SearchResults,
+  type Track,
+  type TrackDetails,
 } from "@muze/core";
 
 // Required in youtubei.js v18+ so decipher() can evaluate YouTube player n/sig transforms
@@ -78,12 +81,6 @@ function textOf(val: string | RawTextObj | undefined): string {
   return typeof val === "string" ? val : (val.text ?? "");
 }
 
-function upgradeThumbUrl(url: string): string {
-  return url.replace(/=w(\d+)-h(\d+)/, (full, wStr) =>
-    Number(wStr) < 300 ? "=w544-h544" : full,
-  );
-}
-
 function pickThumbnail(item: RawItem | undefined): string {
   if (!item) return "";
   const list = Array.isArray(item.thumbnail)
@@ -96,7 +93,7 @@ function pickThumbnail(item: RawItem | undefined): string {
       best = thumb;
     }
   }
-  return best?.url ? upgradeThumbUrl(best.url) : "";
+  return best?.url ? upgradeThumbnailUrl(best.url) : "";
 }
 
 interface TrackFallback {
@@ -260,6 +257,137 @@ export async function getAlbumDetail(albumId: string): Promise<AlbumDetail | nul
   };
 }
 
+const wikiBioCache = new Map<string, string | null>();
+const WIKI_BIO_CACHE_MAX = 50;
+
+function trimBio(text: string, maxLen = 360): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (clean.length <= maxLen) return clean;
+  const slice = clean.slice(0, maxLen);
+  const lastPeriod = slice.lastIndexOf(". ");
+  if (lastPeriod >= Math.floor(maxLen * 0.5)) {
+    return slice.slice(0, lastPeriod + 1);
+  }
+  const lastSpace = slice.lastIndexOf(" ");
+  return `${(lastSpace > 0 ? slice.slice(0, lastSpace) : slice).trimEnd()}...`;
+}
+
+async function fetchWikipediaArtistBio(artistName: string): Promise<string | null> {
+  const cacheKey = artistName.trim().toLowerCase();
+  if (!cacheKey) return null;
+  if (wikiBioCache.has(cacheKey)) {
+    return wikiBioCache.get(cacheKey) ?? null;
+  }
+
+  let result: string | null = null;
+  try {
+    const queryUrl = new URL("https://en.wikipedia.org/w/api.php");
+    queryUrl.searchParams.set("action", "query");
+    queryUrl.searchParams.set("list", "search");
+    queryUrl.searchParams.set(
+      "srsearch",
+      `intitle:${JSON.stringify(artistName)} (singer OR musician OR band OR rapper OR songwriter)`,
+    );
+    queryUrl.searchParams.set("srlimit", "8");
+    queryUrl.searchParams.set("format", "json");
+
+    const searchRes = await fetch(queryUrl, {
+      headers: { "User-Agent": "Muze/0.1" },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (searchRes.ok) {
+      const searchJson = (await searchRes.json()) as {
+        query?: { search?: Array<{ title?: string }> };
+      };
+      const lowerName = cacheKey;
+      const candidates = (searchJson.query?.search ?? [])
+        .map((item) => item.title ?? "")
+        .filter(
+          (title) =>
+            title.replace(/\s*\([^)]*\)$/, "").trim().toLowerCase() === lowerName,
+        )
+        .sort((a, b) => {
+          const aMusic = /\((singer|musician|band|rapper|songwriter|producer|duo|group)/i.test(a);
+          const bMusic = /\((singer|musician|band|rapper|songwriter|producer|duo|group)/i.test(b);
+          return Number(bMusic) - Number(aMusic);
+        });
+
+      for (const title of candidates) {
+        const sumRes = await fetch(
+          `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`,
+          {
+            headers: { "User-Agent": "Muze/0.1" },
+            signal: AbortSignal.timeout(4000),
+          },
+        );
+        if (!sumRes.ok) continue;
+        const sumJson = (await sumRes.json()) as { type?: string; extract?: string };
+        if (sumJson.type === "disambiguation") continue;
+        const extract = sumJson.extract?.trim();
+        if (
+          extract &&
+          /singer|musician|band|rapper|songwriter|producer|composer|dj|duo|group|album|music|record/i.test(
+            extract,
+          )
+        ) {
+          result = trimBio(extract);
+          break;
+        }
+      }
+    }
+  } catch {
+    result = null;
+  }
+
+  if (wikiBioCache.size >= WIKI_BIO_CACHE_MAX) {
+    const oldest = wikiBioCache.keys().next().value;
+    if (oldest !== undefined) wikiBioCache.delete(oldest);
+  }
+  wikiBioCache.set(cacheKey, result);
+  return result;
+}
+
+function cleanMonthlyAudience(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.replace(/^Artist\s*[•·-]\s*/i, "").trim();
+  return cleaned || undefined;
+}
+
+async function lookupArtistSummary(
+  artistName: string,
+  artistId?: string,
+): Promise<{
+  id?: string;
+  name?: string;
+  thumbnailUrl?: string;
+  monthlyAudience?: string;
+}> {
+  if (!artistName.trim()) return {};
+  try {
+    const yt = await getInnertube();
+    const res = await yt.music.search(artistName, { type: "artist" });
+    const items = collectShelfItems(res).filter((item) => Boolean(item.id));
+    if (items.length === 0) return {};
+
+    const lower = artistName.trim().toLowerCase();
+    const matched =
+      (artistId ? items.find((i) => i.id === artistId) : undefined) ??
+      items.find((i) => (i.name || textOf(i.title)).trim().toLowerCase() === lower) ??
+      items[0];
+    if (!matched) return {};
+
+    const subRaw = matched.subscribers || textOf(matched.flex_columns?.[1]?.title) || undefined;
+    return {
+      id: matched.id,
+      name: matched.name || textOf(matched.title) || artistName,
+      thumbnailUrl: pickThumbnail(matched) || undefined,
+      monthlyAudience: cleanMonthlyAudience(subRaw),
+    };
+  } catch {
+    return {};
+  }
+}
+
 export async function getArtistDetail(artistId: string): Promise<ArtistDetail | null> {
   const yt = await getInnertube();
   const art = (await yt.music.getArtist(artistId)) as {
@@ -274,8 +402,13 @@ export async function getArtistDetail(artistId: string): Promise<ArtistDetail | 
   const name = textOf(header?.title);
   if (!name) return null;
 
-  const description = textOf(header?.description) || undefined;
-  const thumbnailUrl = pickThumbnail(header);
+  const rawDesc = textOf(header?.description).trim();
+  const [summary, wikiBio] = await Promise.all([
+    lookupArtistSummary(name, artistId),
+    rawDesc.length >= 80 ? Promise.resolve(null) : fetchWikipediaArtistBio(name),
+  ]);
+  const description = (rawDesc.length >= 80 ? trimBio(rawDesc) : wikiBio || rawDesc) || undefined;
+  const thumbnailUrl = pickThumbnail(header) || summary.thumbnailUrl || "";
   const sections = art.sections ?? [];
 
   const topTracks: Track[] = [];
@@ -317,10 +450,60 @@ export async function getArtistDetail(artistId: string): Promise<ArtistDetail | 
   return {
     id: artistId,
     name,
+    ...(summary.monthlyAudience ? { monthlyAudience: summary.monthlyAudience } : {}),
     ...(description ? { description } : {}),
     thumbnailUrl,
     topTracks,
     albums,
+  };
+}
+
+export async function getTrackDetails(
+  videoId: string,
+  artistName: string,
+  artistId?: string,
+): Promise<TrackDetails> {
+  const primaryArtist = artistName.split(",")[0]?.trim() || artistName.trim();
+  const yt = await getInnertube();
+
+  const [infoRes, summary] = await Promise.all([
+    yt.getBasicInfo(videoId).catch(() => null),
+    lookupArtistSummary(primaryArtist, artistId),
+  ]);
+
+  const resolvedArtistId = artistId ?? summary.id;
+  let ytDesc = "";
+  let artistPortrait = summary.thumbnailUrl;
+
+  if (resolvedArtistId) {
+    try {
+      const art = (await yt.music.getArtist(resolvedArtistId)) as { header?: RawItem };
+      ytDesc = textOf(art.header?.description).trim();
+      artistPortrait = pickThumbnail(art.header) || artistPortrait;
+    } catch {
+      // Ignore missing artist channel header
+    }
+  }
+
+  const artistBio =
+    ytDesc.length >= 80
+      ? trimBio(ytDesc)
+      : ((await fetchWikipediaArtistBio(primaryArtist)) ?? (ytDesc || undefined));
+
+  const shortDesc =
+    (infoRes as { basic_info?: { short_description?: string } } | null)?.basic_info
+      ?.short_description ?? "";
+  const parsed = parseYouTubeTrackCredits(shortDesc, primaryArtist);
+
+  return {
+    ...(resolvedArtistId ? { artistId: resolvedArtistId } : {}),
+    artistName: summary.name || primaryArtist,
+    ...(artistPortrait ? { artistThumbnailUrl: artistPortrait } : {}),
+    ...(summary.monthlyAudience ? { monthlyAudience: summary.monthlyAudience } : {}),
+    ...(artistBio ? { artistBio } : {}),
+    ...(parsed.releaseDate ? { releaseDate: parsed.releaseDate } : {}),
+    ...(parsed.label ? { label: parsed.label } : {}),
+    credits: parsed.credits,
   };
 }
 
@@ -386,4 +569,20 @@ export async function fetchYtMusicPlainLyrics(videoId: string): Promise<string |
   } catch {
     return null;
   }
+}
+
+export async function getTrackRadio(videoId: string, limit = 25): Promise<Track[]> {
+  const yt = await getInnertube();
+  const up = (await yt.music.getUpNext(videoId, true)) as { contents?: RawItem[] };
+  const tracks: Track[] = [];
+  const seen = new Set<string>([videoId]);
+
+  for (const item of up.contents ?? []) {
+    const track = toTrack(item);
+    if (!track || seen.has(track.sourceId)) continue;
+    seen.add(track.sourceId);
+    tracks.push(track);
+    if (tracks.length >= limit) break;
+  }
+  return tracks;
 }

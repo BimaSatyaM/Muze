@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router";
 import { useQuery } from "@tanstack/react-query";
-import { searchCatalog } from "../lib/api.ts";
+import { searchCatalog, prepareTrack } from "../lib/api.ts";
+import { handleCoverError } from "../lib/cover.ts";
 import { CloseIcon, PlayIcon, SearchIcon } from "../components/Icons.tsx";
 import { TrackRow } from "../components/TrackRow.tsx";
 import { usePlayerStore } from "../store/player.ts";
@@ -63,8 +64,12 @@ export function SearchPage() {
   const topTrack = tracks[0] ?? null;
   const hasAnyResults = tracks.length > 0 || artists.length > 0 || albums.length > 0;
 
+  useEffect(() => {
+    if (topTrack) prepareTrack(topTrack.sourceId);
+  }, [topTrack?.sourceId]);
+
   return (
-    <div className="flex flex-col gap-8 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
+    <div className="muze-right-pad flex flex-col gap-8 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
       <header className="flex flex-col gap-4">
         <h1 className="text-[28px] font-bold tracking-[-0.02em]">Search</h1>
         <form onSubmit={onSubmit} className="flex max-w-2xl items-center gap-3">
@@ -135,6 +140,7 @@ export function SearchPage() {
                 alt={topTrack.title}
                 width={88}
                 height={88}
+                onError={handleCoverError}
                 className="muze-cover-edge h-[88px] w-[88px] rounded-lg object-cover"
               />
               <div className="pr-12">
@@ -171,7 +177,7 @@ export function SearchPage() {
               </div>
               <button
                 type="button"
-                onClick={() => playTrack(topTrack, tracks)}
+                onClick={() => playTrack(topTrack)}
                 aria-label={`Play ${topTrack.title}`}
                 className="muze-btn-primary absolute right-5 bottom-5 flex h-11 w-11 items-center justify-center rounded-full active:scale-95"
               >
@@ -189,7 +195,7 @@ export function SearchPage() {
             </div>
             <div className="flex flex-col gap-0.5">
               {tracks.slice(0, 6).map((track, idx) => (
-                <TrackRow key={track.id} track={track} index={idx} queue={tracks} />
+                <TrackRow key={track.id} track={track} index={idx} queue={[track]} />
               ))}
             </div>
           </div>
@@ -213,6 +219,7 @@ export function SearchPage() {
                     width={240}
                     height={240}
                     loading="lazy"
+                    onError={handleCoverError}
                     className="muze-cover-edge aspect-square w-full rounded-full object-cover transition-transform duration-150 group-hover:scale-[1.02]"
                   />
                 ) : (
@@ -249,6 +256,7 @@ export function SearchPage() {
                     width={240}
                     height={240}
                     loading="lazy"
+                    onError={handleCoverError}
                     className="muze-cover-edge aspect-square w-full rounded-md object-cover transition-transform duration-150 group-hover:scale-[1.02]"
                   />
                 ) : (
@@ -271,7 +279,7 @@ export function SearchPage() {
         <section className="flex flex-col gap-1">
           <h2 className="mb-2 text-sm font-semibold text-[var(--text-primary)]">More songs</h2>
           {tracks.slice(6).map((track, idx) => (
-            <TrackRow key={track.id} track={track} index={idx + 6} queue={tracks} />
+            <TrackRow key={track.id} track={track} index={idx + 6} queue={[track]} />
           ))}
         </section>
       )}

@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router";
 import { PlayIcon, ShuffleIcon } from "../components/Icons.tsx";
 import { TrackRow } from "../components/TrackRow.tsx";
 import { getArtist } from "../lib/api.ts";
+import { handleCoverError } from "../lib/cover.ts";
 import { usePlayerStore } from "../store/player.ts";
 
 export function ArtistPage() {
@@ -18,7 +19,7 @@ export function ArtistPage() {
 
   if (isLoading) {
     return (
-      <div className="px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
+      <div className="muze-right-pad px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
         <p className="text-sm text-[var(--text-secondary)]">Loading artist...</p>
       </div>
     );
@@ -26,7 +27,7 @@ export function ArtistPage() {
 
   if (error || !artist) {
     return (
-      <div className="flex flex-col items-start gap-3 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
+      <div className="muze-right-pad flex flex-col items-start gap-3 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
         <p role="alert" className="text-sm text-[var(--primary)]">
           {error instanceof Error ? error.message : "Artist not found."}
         </p>
@@ -38,7 +39,7 @@ export function ArtistPage() {
   }
 
   return (
-    <div className="flex flex-col gap-9 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
+    <div className="muze-right-pad flex flex-col gap-9 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
       <header className="flex flex-col gap-6 sm:flex-row sm:items-end">
         {artist.thumbnailUrl ? (
           <img
@@ -46,6 +47,7 @@ export function ArtistPage() {
             alt={artist.name}
             width={144}
             height={144}
+            onError={handleCoverError}
             className="muze-cover-edge h-36 w-36 shrink-0 rounded-full object-cover"
           />
         ) : (
@@ -59,6 +61,11 @@ export function ArtistPage() {
           <h1 className="text-[32px] font-bold tracking-[-0.03em] leading-[1.1] text-[var(--text-primary)]">
             {artist.name}
           </h1>
+          {artist.monthlyAudience && (
+            <div className="text-xs font-semibold tabular-nums text-[var(--text-secondary)]">
+              {artist.monthlyAudience}
+            </div>
+          )}
           {artist.description && (
             <p className="line-clamp-3 max-w-2xl text-[13px] leading-relaxed text-[var(--text-secondary)]">
               {artist.description}
@@ -120,6 +127,7 @@ export function ArtistPage() {
                     width={240}
                     height={240}
                     loading="lazy"
+                    onError={handleCoverError}
                     className="muze-cover-edge aspect-square w-full rounded-md object-cover transition-transform duration-150 group-hover:scale-[1.02]"
                   />
                 ) : (

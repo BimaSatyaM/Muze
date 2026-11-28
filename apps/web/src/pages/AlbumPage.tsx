@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router";
 import { PlayIcon, ShuffleIcon } from "../components/Icons.tsx";
 import { TrackRow } from "../components/TrackRow.tsx";
 import { getAlbum } from "../lib/api.ts";
+import { handleCoverError } from "../lib/cover.ts";
 import { usePlayerStore } from "../store/player.ts";
 
 export function AlbumPage() {
@@ -18,7 +19,7 @@ export function AlbumPage() {
 
   if (isLoading) {
     return (
-      <div className="px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
+      <div className="muze-right-pad px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
         <p className="text-sm text-[var(--text-secondary)]">Loading album...</p>
       </div>
     );
@@ -26,7 +27,7 @@ export function AlbumPage() {
 
   if (error || !album) {
     return (
-      <div className="flex flex-col items-start gap-3 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
+      <div className="muze-right-pad flex flex-col items-start gap-3 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
         <p role="alert" className="text-sm text-[var(--primary)]">
           {error instanceof Error ? error.message : "Album not found."}
         </p>
@@ -38,7 +39,7 @@ export function AlbumPage() {
   }
 
   return (
-    <div className="flex flex-col gap-8 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
+    <div className="muze-right-pad flex flex-col gap-8 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
       <header className="flex flex-col gap-6 sm:flex-row sm:items-end">
         {album.thumbnailUrl ? (
           <img
@@ -46,6 +47,7 @@ export function AlbumPage() {
             alt={album.title}
             width={176}
             height={176}
+            onError={handleCoverError}
             className="muze-cover-edge h-40 w-40 shrink-0 rounded-xl object-cover"
           />
         ) : (

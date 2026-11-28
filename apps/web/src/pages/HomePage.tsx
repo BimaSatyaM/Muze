@@ -1,6 +1,9 @@
+import { useEffect } from "react";
 import { Link, useNavigate } from "react-router";
 import { PlayIcon } from "../components/Icons.tsx";
 import { TrackRow } from "../components/TrackRow.tsx";
+import { prepareTrack } from "../lib/api.ts";
+import { handleCoverError } from "../lib/cover.ts";
 import { usePlayerStore } from "../store/player.ts";
 
 export function HomePage() {
@@ -11,6 +14,10 @@ export function HomePage() {
   const playTrack = usePlayerStore((s) => s.playTrack);
 
   const featured = currentTrack ?? recentlyPlayed[0] ?? likedTracks[0] ?? null;
+
+  useEffect(() => {
+    if (featured) prepareTrack(featured.sourceId);
+  }, [featured?.sourceId]);
 
   return (
     <div className="relative flex flex-col pb-36">
@@ -34,7 +41,7 @@ export function HomePage() {
         />
       </div>
 
-      <section className="relative px-6 pt-8 pb-16 text-[#f6ede4] md:pl-[268px] md:pr-10 md:pt-10 md:pb-20">
+      <section className="muze-right-pad relative px-6 pt-8 pb-16 text-[#f6ede4] md:pl-[268px] md:pr-10 md:pt-10 md:pb-20">
         <div className="relative flex flex-col justify-between gap-6 sm:flex-row sm:items-center">
           <div className="flex max-w-xl flex-col items-start gap-2.5">
             <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#d7cbbd]">
@@ -52,9 +59,7 @@ export function HomePage() {
               {featured ? (
                 <button
                   type="button"
-                  onClick={() =>
-                    playTrack(featured, recentlyPlayed.length > 0 ? recentlyPlayed : likedTracks)
-                  }
+                  onClick={() => playTrack(featured)}
                   className="muze-hero-pill inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold active:scale-95"
                 >
                   <PlayIcon className="h-4 w-4" />
@@ -80,6 +85,7 @@ export function HomePage() {
                 alt={featured.title}
                 width={168}
                 height={168}
+                onError={handleCoverError}
                 className="muze-cover-edge h-[168px] w-[168px] rounded-xl object-cover"
               />
             ) : (
@@ -94,7 +100,7 @@ export function HomePage() {
         </div>
       </section>
 
-      <div className="relative flex flex-col gap-10 px-6 pt-2 md:px-10 md:pl-[268px]">
+      <div className="muze-right-pad relative flex flex-col gap-10 px-6 pt-2 md:px-10 md:pl-[268px]">
         {recentlyPlayed.length === 0 && likedTracks.length === 0 ? (
           <section className="flex max-w-md flex-col items-start gap-3">
             <h2 className="text-xl font-bold tracking-[-0.02em]">Nothing played yet</h2>
@@ -118,12 +124,14 @@ export function HomePage() {
                     {recentlyPlayed.length}
                   </span>
                 </div>
-                <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-7">
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(145px,1fr))] gap-5">
                   {recentlyPlayed.slice(0, 7).map((track) => (
                     <button
                       key={track.id}
                       type="button"
-                      onClick={() => playTrack(track, recentlyPlayed)}
+                      onMouseEnter={() => prepareTrack(track.sourceId)}
+                      onPointerDown={() => prepareTrack(track.sourceId)}
+                      onClick={() => playTrack(track)}
                       className="group text-left"
                     >
                       <img
@@ -131,6 +139,7 @@ export function HomePage() {
                         alt={track.title}
                         width={240}
                         height={240}
+                        onError={handleCoverError}
                         className="muze-cover-edge aspect-square w-full rounded-md object-cover transition-transform duration-150 group-hover:scale-[1.02]"
                       />
                       <div className="mt-2.5 truncate text-sm font-semibold text-[var(--text-primary)]">
@@ -158,7 +167,13 @@ export function HomePage() {
                 </div>
                 <div className="flex flex-col gap-0.5">
                   {likedTracks.slice(0, 8).map((track, idx) => (
-                    <TrackRow key={track.id} track={track} index={idx} queue={likedTracks} />
+                    <TrackRow
+                      key={track.id}
+                      track={track}
+                      index={idx}
+                      queue={likedTracks}
+                      context={{ name: "Liked songs" }}
+                    />
                   ))}
                 </div>
               </section>

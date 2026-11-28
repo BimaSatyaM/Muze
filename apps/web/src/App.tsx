@@ -1,14 +1,14 @@
 import { useEffect, useRef } from "react";
-import { BrowserRouter, NavLink, Route, Routes, useNavigate } from "react-router";
+import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { FullscreenLyricsOverlay } from "./components/FullscreenLyricsOverlay.tsx";
+import { NowPlayingPanel } from "./components/NowPlayingPanel.tsx";
 import { PlayerDock } from "./components/PlayerDock.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { AlbumPage } from "./pages/AlbumPage.tsx";
 import { ArtistPage } from "./pages/ArtistPage.tsx";
 import { HomePage } from "./pages/HomePage.tsx";
 import { LibraryPage } from "./pages/LibraryPage.tsx";
-import { NowPlayingPage } from "./pages/NowPlayingPage.tsx";
 import { SearchPage } from "./pages/SearchPage.tsx";
 import { SettingsPage } from "./pages/SettingsPage.tsx";
 import { usePlayerStore } from "./store/player.ts";
@@ -26,6 +26,8 @@ function Shell() {
   const palette = usePlayerStore((s) => s.palette);
   const theme = usePlayerStore((s) => s.theme);
   const reduceGlass = usePlayerStore((s) => s.reduceGlass);
+  const nowPlayingOpen = usePlayerStore((s) => s.nowPlayingOpen);
+  const toggleNowPlaying = usePlayerStore((s) => s.toggleNowPlaying);
   const fullscreenLyricsOpen = usePlayerStore((s) => s.fullscreenLyricsOpen);
 
   const prevVolumeRef = useRef(0.75);
@@ -47,9 +49,16 @@ function Shell() {
         return;
       }
 
-      if (e.key === "Escape" && usePlayerStore.getState().fullscreenLyricsOpen) {
-        usePlayerStore.getState().setFullscreenLyricsOpen(false);
-        return;
+      if (e.key === "Escape") {
+        const state = usePlayerStore.getState();
+        if (state.fullscreenLyricsOpen) {
+          state.setFullscreenLyricsOpen(false);
+          return;
+        }
+        if (state.nowPlayingOpen) {
+          state.setNowPlayingOpen(false);
+          return;
+        }
       }
 
       if (isEditableElement(e.target)) return;
@@ -78,7 +87,11 @@ function Shell() {
   }, [navigate]);
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-[var(--bg-main)] text-[var(--text-primary)]">
+    <div
+      className={`flex h-full w-full overflow-clip bg-[var(--bg-main)] text-[var(--text-primary)] ${
+        nowPlayingOpen ? "now-playing-open" : ""
+      }`}
+    >
       <Sidebar />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -95,9 +108,13 @@ function Shell() {
           <NavLink to="/library" className={({ isActive }) => (isActive ? "text-[var(--primary)]" : "text-[var(--text-secondary)]")}>
             Library
           </NavLink>
-          <NavLink to="/now-playing" className={({ isActive }) => (isActive ? "text-[var(--primary)]" : "text-[var(--text-secondary)]")}>
+          <button
+            type="button"
+            onClick={toggleNowPlaying}
+            className={nowPlayingOpen ? "text-[var(--primary)]" : "text-[var(--text-secondary)]"}
+          >
             Playing
-          </NavLink>
+          </button>
           <NavLink to="/settings" className={({ isActive }) => (isActive ? "text-[var(--primary)]" : "text-[var(--text-secondary)]")}>
             Settings
           </NavLink>
@@ -110,12 +127,13 @@ function Shell() {
             <Route path="/library" element={<LibraryPage />} />
             <Route path="/album/:id" element={<AlbumPage />} />
             <Route path="/artist/:id" element={<ArtistPage />} />
-            <Route path="/now-playing" element={<NowPlayingPage />} />
+            <Route path="/now-playing" element={<Navigate to="/" replace />} />
             <Route path="/settings" element={<SettingsPage />} />
           </Routes>
         </main>
       </div>
 
+      {nowPlayingOpen && <NowPlayingPanel />}
       {fullscreenLyricsOpen && <FullscreenLyricsOverlay />}
       <PlayerDock />
     </div>

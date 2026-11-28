@@ -1,4 +1,5 @@
 import type { Track } from "@muze/core";
+import { handleCoverError } from "../lib/cover.ts";
 
 interface PlaylistCoverProps {
   tracks: Track[];
@@ -14,6 +15,7 @@ export function PlaylistCover({ tracks, coverUrl, sizeClass, radiusClass = "roun
         src={coverUrl}
         alt=""
         loading="lazy"
+        onError={handleCoverError}
         className={`muze-cover-edge ${sizeClass} shrink-0 object-cover ${radiusClass}`}
       />
     );
@@ -25,7 +27,14 @@ export function PlaylistCover({ tracks, coverUrl, sizeClass, radiusClass = "roun
     return (
       <div className={`muze-cover-edge grid ${sizeClass} shrink-0 grid-cols-2 grid-rows-2 overflow-hidden ${radiusClass}`}>
         {uniqueCovers.map((url, idx) => (
-          <img key={`${url}-${idx}`} src={url} alt="" className="h-full w-full object-cover" loading="lazy" />
+          <img
+            key={`${url}-${idx}`}
+            src={url}
+            alt=""
+            loading="lazy"
+            onError={handleCoverError}
+            className="h-full w-full object-cover"
+          />
         ))}
       </div>
     );
@@ -37,6 +46,7 @@ export function PlaylistCover({ tracks, coverUrl, sizeClass, radiusClass = "roun
         src={uniqueCovers[0]}
         alt=""
         loading="lazy"
+        onError={handleCoverError}
         className={`muze-cover-edge ${sizeClass} shrink-0 object-cover ${radiusClass}`}
       />
     );

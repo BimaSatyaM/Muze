@@ -253,6 +253,7 @@ Details: [open]
 
 - Web: not hosted, local test bed only [decided]
 - API: local during the web phase [decided], production host for Windows and mobile (VPS / Fly.io / Railway / Cloudflare Workers) [open]
+- Database & viral scaling profile (Phase 2): guest-first local SQLite + on-device stream resolving puts zero DB or audio bandwidth load on the server for guests; free Postgres (~500 MB on Supabase/Neon) fits a few thousand synced accounts (lightweight metadata/playlists/likes); viral scale bottlenecks first on connection limits, shared lyrics API rate limits (mitigated by local + shared lyrics cache), and Listen Together WebSockets, where a low-cost starter VPS/Postgres tier suffices [note]
 - Windows builds: GitHub Actions + GitHub Releases [open]
 - Auto update for the Windows app: [open]
 
@@ -295,6 +296,7 @@ Phase 2: release targets
 - [x] Runtime & monorepo: Node.js (LTS) + pnpm workspaces
 - [x] Router: React Router v7
 - [ ] DB host, production API host (Phase 2)
+- [ ] Phase 2 scaling & viral readiness: free Postgres tier vs starter VPS cutoff, shared lyrics cache rate-limit strategy, and Listen Together WebSocket capacity (Phase 2)
 - [ ] Mobile UI approach (NativeWind, or Expo with web support) (Phase 2)
 - [x] Palette & Controls: 3 glass palette families (Terracotta default, Periwinkle, Sage) x Dark/Light mode, glass sidebar + dock, flat solid primary buttons, Headphones lyrics toggle
 - [x] Typeface: Plus Jakarta Sans

@@ -1,0 +1,546 @@
+import { useEffect, useState } from "react";
+import { Link } from "react-router";
+import { useQuery } from "@tanstack/react-query";
+import { findActiveLineIndex, formatTime } from "@muze/core";
+import {
+  ChevronDownIcon,
+  ChevronUpIcon,
+  CloseIcon,
+  EqualizerIcon,
+  HeartIcon,
+} from "./Icons.tsx";
+import { SyncedLineWords } from "./SyncedLineWords.tsx";
+import { getTrackDetails } from "../lib/api.ts";
+import { audioEngine } from "../lib/audio.ts";
+import { handleCoverError } from "../lib/cover.ts";
+import { PROVIDER_LABELS, useTrackLyrics } from "../lib/useLyrics.ts";
+import { usePlayerStore } from "../store/player.ts";
+
+function compactDepthClass(distance: number): string {
+  if (distance === 0) return "opacity-100 blur-0 scale-100";
+  if (distance === 1) return "opacity-55 blur-[0.45px] scale-[0.985] hover:opacity-90 hover:blur-0";
+  if (distance === 2) return "opacity-35 blur-[0.9px] scale-[0.98] hover:opacity-90 hover:blur-0";
+  return "opacity-22 blur-[1.3px] scale-[0.975] hover:opacity-90 hover:blur-0";
+}
+
+export function NowPlayingPanel() {
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const queue = usePlayerStore((s) => s.queue);
+  const queueIndex = usePlayerStore((s) => s.queueIndex);
+  const queueContext = usePlayerStore((s) => s.queueContext);
+  const likedTracks = usePlayerStore((s) => s.likedTracks);
+  const playlists = usePlayerStore((s) => s.playlists);
+
+  const setNowPlayingOpen = usePlayerStore((s) => s.setNowPlayingOpen);
+  const toggleLike = usePlayerStore((s) => s.toggleLike);
+  const playQueueIndex = usePlayerStore((s) => s.playQueueIndex);
+  const removeFromQueue = usePlayerStore((s) => s.removeFromQueue);
+  const moveQueueItem = usePlayerStore((s) => s.moveQueueItem);
+  const clearUpcomingQueue = usePlayerStore((s) => s.clearUpcomingQueue);
+  const addTrackToPlaylist = usePlayerStore((s) => s.addTrackToPlaylist);
+  const setFullscreenLyricsOpen = usePlayerStore((s) => s.setFullscreenLyricsOpen);
+
+  const [showPlaylistPicker, setShowPlaylistPicker] = useState(false);
+  const [bioExpanded, setBioExpanded] = useState(false);
+  const [creditsExpanded, setCreditsExpanded] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+
+  const { data: lyrics, isLoading: lyricsLoading } = useTrackLyrics(currentTrack);
+  const { data: trackDetails } = useQuery({
+    queryKey: ["track-details", currentTrack?.sourceId, currentTrack?.artist],
+    queryFn: () => getTrackDetails(currentTrack!),
+    enabled: Boolean(currentTrack),
+    staleTime: 1000 * 60 * 30,
+  });
+
+  useEffect(() => {
+    setShowPlaylistPicker(false);
+    setBioExpanded(false);
+    setCreditsExpanded(false);
+  }, [currentTrack?.id]);
+
+  useEffect(() => {
+    if (!lyrics || lyrics.syncType === "plain") {
+      setActiveIndex(-1);
+      return;
+    }
+    return audioEngine.subscribeTime((currentSec) => {
+      const next = findActiveLineIndex(lyrics.lines, currentSec * 1000);
+      setActiveIndex((prev) => (prev === next ? prev : next));
+    });
+  }, [lyrics]);
+
+  const isLiked = currentTrack ? likedTracks.some((t) => t.id === currentTrack.id) : false;
+  const startIndex = queueIndex >= 0 ? queueIndex : 0;
+  const visibleQueue = queue.slice(startIndex);
+  const hasUpcoming = queueIndex >= 0 && queue.length > queueIndex + 1;
+  const previewStart = activeIndex > 1 ? activeIndex - 1 : 0;
+  const previewLines = lyrics ? lyrics.lines.slice(previewStart, previewStart + 5) : [];
+
+  const resolvedArtistId = currentTrack?.artistId ?? trackDetails?.artistId;
+  const visibleCredits = creditsExpanded
+    ? (trackDetails?.credits ?? [])
+    : (trackDetails?.credits ?? []).slice(0, 3);
+  const hasMoreCredits = (trackDetails?.credits.length ?? 0) > 3;
+
+  const activePlaylist = queueContext?.playlistId
+    ? playlists.find((p) => p.id === queueContext.playlistId)
+    : undefined;
+  const headerTitle = activePlaylist
+    ? activePlaylist.name
+    : (queueContext?.name ?? currentTrack?.album) || "Now playing";
+  const headerTo = activePlaylist
+    ? `/library?playlist=${encodeURIComponent(activePlaylist.id)}`
+    : queueContext?.name
+      ? "/library?tab=liked"
+      : currentTrack?.album && currentTrack?.albumId
+        ? `/album/${encodeURIComponent(currentTrack.albumId)}`
+        : undefined;
+
+  return (
+    <aside
+      aria-label="Now playing"
+      className="muze-glass fixed inset-x-4 top-4 bottom-[116px] z-30 flex flex-col overflow-clip rounded-2xl lg:inset-x-auto lg:right-4 lg:bottom-[120px] lg:w-[324px]"
+    >
+      {currentTrack && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 overflow-hidden"
+        >
+          <img
+            src={currentTrack.thumbnailUrl}
+            alt=""
+            onError={handleCoverError}
+            style={{ opacity: "var(--ambient-opacity)" }}
+            className="h-full w-full scale-125 object-cover blur-[64px] saturate-150"
+          />
+        </div>
+      )}
+
+      <header className="relative z-10 flex shrink-0 items-center justify-between gap-3 px-5 pt-4 pb-1">
+        {headerTo ? (
+          <Link
+            to={headerTo}
+            className="truncate text-xs font-semibold text-[var(--text-primary)] hover:underline"
+          >
+            {headerTitle}
+          </Link>
+        ) : (
+          <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+            {headerTitle}
+          </span>
+        )}
+        <button
+          type="button"
+          onClick={() => setNowPlayingOpen(false)}
+          aria-label="Close Now Playing"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--raise)] hover:text-[var(--text-primary)]"
+        >
+          <CloseIcon className="h-3.5 w-3.5" />
+        </button>
+      </header>
+
+      <div className="muze-panel-scroll relative z-10 flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-5 pt-5 pb-6">
+        {!currentTrack ? (
+          <div className="flex flex-col items-start gap-3 pt-4">
+            <p className="text-sm text-[var(--text-secondary)]">
+              No song is playing right now. Search YouTube Music to start listening.
+            </p>
+            <Link
+              to="/search"
+              onClick={() => setNowPlayingOpen(false)}
+              className="muze-btn-primary rounded-full px-4 py-2 text-xs font-semibold"
+            >
+              Go to Search
+            </Link>
+          </div>
+        ) : (
+          <>
+            <section className="flex shrink-0 flex-col gap-3.5">
+              <img
+                src={currentTrack.thumbnailUrl}
+                alt={currentTrack.title}
+                width={284}
+                height={284}
+                onError={handleCoverError}
+                className="muze-cover-edge aspect-square w-full rounded-xl object-cover"
+              />
+
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h2 className="truncate text-[20px] font-bold tracking-[-0.02em] leading-tight text-[var(--text-primary)]">
+                    {currentTrack.title}
+                  </h2>
+                  <div className="mt-0.5 truncate text-sm font-medium text-[var(--text-secondary)]">
+                    {resolvedArtistId ? (
+                      <Link
+                        to={`/artist/${encodeURIComponent(resolvedArtistId)}`}
+                        className="hover:text-[var(--text-primary)] hover:underline"
+                      >
+                        {currentTrack.artist}
+                      </Link>
+                    ) : (
+                      currentTrack.artist
+                    )}
+                  </div>
+                  <div className="mt-0.5 truncate text-xs tabular-nums text-[var(--text-secondary)]">
+                    {currentTrack.album && currentTrack.albumId ? (
+                      <>
+                        <Link
+                          to={`/album/${encodeURIComponent(currentTrack.albumId)}`}
+                          className="hover:text-[var(--text-primary)] hover:underline"
+                        >
+                          {currentTrack.album}
+                        </Link>
+                        {" · "}
+                      </>
+                    ) : currentTrack.album ? (
+                      `${currentTrack.album} · `
+                    ) : (
+                      ""
+                    )}
+                    {formatTime(currentTrack.durationSec)}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => toggleLike(currentTrack)}
+                  aria-label={isLiked ? "Remove from liked songs" : "Add to liked songs"}
+                  className={`mt-0.5 shrink-0 p-1.5 transition-colors ${
+                    isLiked
+                      ? "text-[var(--primary)]"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <HeartIcon className="h-5 w-5" filled={isLiked} />
+                </button>
+              </div>
+
+              {playlists.length > 0 && (
+                <div className="flex flex-wrap items-center gap-4 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setShowPlaylistPicker((v) => !v)}
+                    className="text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+                  >
+                    + Playlist
+                  </button>
+                </div>
+              )}
+
+              {showPlaylistPicker && playlists.length > 0 && (
+                <div className="flex flex-wrap gap-3 text-xs font-semibold">
+                  {playlists.map((pl) => {
+                    const already = pl.tracks.some((t) => t.id === currentTrack.id);
+                    return (
+                      <button
+                        key={pl.id}
+                        type="button"
+                        disabled={already}
+                        onClick={() => {
+                          addTrackToPlaylist(pl.id, currentTrack);
+                          setShowPlaylistPicker(false);
+                        }}
+                        className={
+                          already
+                            ? "text-[var(--primary)]"
+                            : "text-[var(--text-secondary)] hover:text-[var(--primary)]"
+                        }
+                      >
+                        {already ? `${pl.name} (Added)` : `+ ${pl.name}`}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            <section className="muze-cover-edge relative shrink-0 overflow-hidden rounded-xl bg-[var(--raise)] p-4">
+              <img
+                src={currentTrack.thumbnailUrl}
+                alt=""
+                aria-hidden="true"
+                onError={handleCoverError}
+                className="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover opacity-55 blur-[36px]"
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 bg-[var(--scrim)]"
+              />
+
+              <div className="relative z-10 flex flex-col gap-2.5">
+                <div className="flex items-baseline justify-between">
+                  <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+                    Lyrics
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setFullscreenLyricsOpen(true)}
+                    className="text-xs font-semibold text-[var(--primary)] hover:underline"
+                  >
+                    Full screen
+                  </button>
+                </div>
+
+                {lyricsLoading && (
+                  <p className="text-[13px] text-[var(--text-secondary)]">Loading lyrics...</p>
+                )}
+
+                {!lyricsLoading && !lyrics && (
+                  <p className="text-[13px] text-[var(--text-secondary)]">
+                    No lyrics available for this track.
+                  </p>
+                )}
+
+                {lyrics && (
+                  <>
+                    <div className="flex flex-col gap-2">
+                      {previewLines.map((line, localIdx) => {
+                        const globalIdx = previewStart + localIdx;
+                        const isActive = lyrics.syncType !== "plain" && globalIdx === activeIndex;
+                        const distance = activeIndex >= 0 ? Math.abs(globalIdx - activeIndex) : 1;
+                        const hasWords =
+                          isActive && lyrics.syncType === "word" && line.words && line.words.length > 0;
+                        return (
+                          <button
+                            key={`${line.startMs}-${globalIdx}`}
+                            type="button"
+                            disabled={lyrics.syncType === "plain"}
+                            onClick={() => audioEngine.seek(line.startMs / 1000)}
+                            className={`origin-left text-left text-sm leading-[1.38] transition-all duration-300 ease-out disabled:cursor-default ${
+                              isActive
+                                ? "scale-100 opacity-100 blur-0 font-bold text-[var(--text-primary)]"
+                                : `font-semibold text-[var(--text-primary)] ${
+                                    lyrics.syncType === "plain"
+                                      ? "scale-100 opacity-85 blur-0"
+                                      : compactDepthClass(distance)
+                                  }`
+                            }`}
+                          >
+                            {hasWords && line.words ? (
+                              <SyncedLineWords words={line.words} emphasis="compact" />
+                            ) : (
+                              <span className={isActive ? "text-[var(--lyric-sung)]" : ""}>
+                                {line.text || "..."}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      Lyrics: {PROVIDER_LABELS[lyrics.provider]} ·{" "}
+                      {lyrics.syncType === "word"
+                        ? "Word sync"
+                        : lyrics.syncType === "line"
+                          ? "Line sync"
+                          : "Plain"}
+                    </div>
+                  </>
+                )}
+              </div>
+            </section>
+
+            <section className="muze-cover-edge shrink-0 overflow-hidden rounded-xl bg-[var(--raise)]">
+              <div className="relative h-40 overflow-hidden bg-gradient-to-br from-[#1b2935] to-[#0f171e]">
+                <img
+                  src={trackDetails?.artistThumbnailUrl || currentTrack.thumbnailUrl}
+                  alt=""
+                  onError={handleCoverError}
+                  className={`h-full w-full object-cover ${
+                    trackDetails?.artistThumbnailUrl ? "opacity-90" : "opacity-35 blur-md"
+                  }`}
+                />
+                <div className="absolute inset-x-0 top-0 bg-gradient-to-b from-black/70 via-black/30 to-transparent p-3.5">
+                  <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#f6ede4]">
+                    About the artist
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1.5 p-4">
+                <div className="text-base font-bold leading-tight text-[var(--text-primary)]">
+                  {resolvedArtistId ? (
+                    <Link
+                      to={`/artist/${encodeURIComponent(resolvedArtistId)}`}
+                      className="hover:underline"
+                    >
+                      {trackDetails?.artistName || currentTrack.artist}
+                    </Link>
+                  ) : (
+                    trackDetails?.artistName || currentTrack.artist
+                  )}
+                </div>
+                {trackDetails?.monthlyAudience && (
+                  <div className="text-xs font-medium tabular-nums text-[var(--text-secondary)]">
+                    {trackDetails.monthlyAudience}
+                  </div>
+                )}
+                {trackDetails?.artistBio && (
+                  <div className="flex flex-col items-start gap-1 pt-0.5">
+                    <p
+                      className={`text-xs leading-relaxed text-[var(--text-secondary)] ${
+                        bioExpanded ? "" : "line-clamp-3"
+                      }`}
+                    >
+                      {trackDetails.artistBio}
+                    </p>
+                    {trackDetails.artistBio.length > 140 && (
+                      <button
+                        type="button"
+                        onClick={() => setBioExpanded((v) => !v)}
+                        className="text-xs font-semibold text-[var(--text-primary)] hover:underline"
+                      >
+                        {bioExpanded ? "Show less" : "Read more"}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {visibleCredits.length > 0 && (
+              <section className="muze-cover-edge flex shrink-0 flex-col gap-3 rounded-xl bg-[var(--raise)] p-4">
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+                    Credits
+                  </span>
+                  {hasMoreCredits && (
+                    <button
+                      type="button"
+                      onClick={() => setCreditsExpanded((v) => !v)}
+                      className="text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+                    >
+                      {creditsExpanded ? "Show less" : "Show all"}
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-col gap-2.5">
+                  {visibleCredits.map((credit) => (
+                    <div key={credit.name} className="flex flex-col gap-0.5">
+                      <div className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                        {credit.name}
+                      </div>
+                      <div className="truncate text-xs text-[var(--text-secondary)]">
+                        {credit.roles.join(" · ")}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                {(trackDetails?.releaseDate || trackDetails?.label) && (
+                  <div className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                    {[trackDetails.releaseDate, trackDetails.label].filter(Boolean).join(" · ")}
+                  </div>
+                )}
+              </section>
+            )}
+
+            <section className="flex shrink-0 flex-col gap-2.5">
+              <div className="flex items-baseline justify-between gap-3">
+                <div className="flex items-baseline gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+                    Up next
+                  </span>
+                  <span className="text-[11px] font-medium tabular-nums text-[var(--text-secondary)]">
+                    {visibleQueue.length}
+                  </span>
+                </div>
+                {hasUpcoming && (
+                  <button
+                    type="button"
+                    onClick={clearUpcomingQueue}
+                    className="text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--primary)]"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-col gap-0.5">
+                {visibleQueue.map((track, offset) => {
+                  const absIndex = startIndex + offset;
+                  const isRowCurrent = absIndex === queueIndex;
+                  const canMoveUp = absIndex > startIndex + 1;
+                  const canMoveDown = absIndex > startIndex && absIndex < queue.length - 1;
+
+                  return (
+                    <div
+                      key={`${track.id}-${absIndex}`}
+                      className={`group flex items-center gap-2.5 rounded-lg px-2 py-1.5 transition-colors ${
+                        isRowCurrent ? "bg-[var(--bg-card-hover)]" : "hover:bg-[var(--bg-card-hover)]"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => playQueueIndex(absIndex)}
+                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                      >
+                        <img
+                          src={track.thumbnailUrl}
+                          alt=""
+                          width={36}
+                          height={36}
+                          loading="lazy"
+                          onError={handleCoverError}
+                          className="muze-cover-edge h-9 w-9 shrink-0 rounded object-cover"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className={`truncate text-[13px] font-semibold ${
+                              isRowCurrent ? "text-[var(--primary)]" : "text-[var(--text-primary)]"
+                            }`}
+                          >
+                            {track.title}
+                          </div>
+                          <div className="truncate text-xs text-[var(--text-secondary)]">
+                            {track.artist}
+                          </div>
+                        </div>
+                      </button>
+
+                      {isRowCurrent ? (
+                        <span className="shrink-0 pr-1 text-[var(--primary)]">
+                          <EqualizerIcon />
+                        </span>
+                      ) : (
+                        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                          <button
+                            type="button"
+                            disabled={!canMoveUp}
+                            onClick={() => moveQueueItem(absIndex, absIndex - 1)}
+                            aria-label={`Move ${track.title} up in queue`}
+                            className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-0"
+                          >
+                            <ChevronUpIcon className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!canMoveDown}
+                            onClick={() => moveQueueItem(absIndex, absIndex + 1)}
+                            aria-label={`Move ${track.title} down in queue`}
+                            className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-0"
+                          >
+                            <ChevronDownIcon className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeFromQueue(absIndex)}
+                            aria-label={`Remove ${track.title} from queue`}
+                            className="p-1 text-[var(--text-secondary)] hover:text-[var(--primary)]"
+                          >
+                            <CloseIcon className="h-3 w-3" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          </>
+        )}
+      </div>
+    </aside>
+  );
+}

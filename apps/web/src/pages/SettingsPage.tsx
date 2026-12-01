@@ -1,7 +1,21 @@
-import { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { clearLyricsCache } from "../lib/lyricsCache.ts";
-import { usePlayerStore, type PaletteFamily, type ThemeMode } from "../store/player.ts";
+import {
+  usePlayerStore,
+  type AudioQuality,
+  type FullscreenBgMode,
+  type PaletteFamily,
+  type ThemeMode,
+} from "../store/player.ts";
+
+const AUDIO_QUALITY_OPTIONS: Array<{ id: AudioQuality; label: string; desc: string }> = [
+  { id: "low", label: "Low", desc: "Lowest bitrate (~48 kbps) to save mobile data." },
+  { id: "normal", label: "Normal", desc: "Balanced bitrate (~67-96 kbps) for everyday listening." },
+  { id: "high", label: "High", desc: "High bitrate (up to 192 kbps) for crisp detail." },
+  {
+    id: "hifi",
+    label: "Hi-Fi",
+    desc: "Highest bitrate or lossless quality available from the active source.",
+  },
+];
 
 const PALETTES: Array<{ id: PaletteFamily; label: string }> = [
   { id: "terracotta", label: "Terracotta" },
@@ -19,8 +33,9 @@ export function SettingsPage() {
   const palette = usePlayerStore((s) => s.palette);
   const theme = usePlayerStore((s) => s.theme);
   const reduceGlass = usePlayerStore((s) => s.reduceGlass);
+  const fullscreenBgMode = usePlayerStore((s) => s.fullscreenBgMode);
+  const audioQuality = usePlayerStore((s) => s.audioQuality);
   const autoplay = usePlayerStore((s) => s.autoplay);
-  const spicyLyricsKey = usePlayerStore((s) => s.spicyLyricsKey);
   const likedTracks = usePlayerStore((s) => s.likedTracks);
   const playlists = usePlayerStore((s) => s.playlists);
   const recentlyPlayed = usePlayerStore((s) => s.recentlyPlayed);
@@ -28,23 +43,19 @@ export function SettingsPage() {
   const setPalette = usePlayerStore((s) => s.setPalette);
   const setTheme = usePlayerStore((s) => s.setTheme);
   const setReduceGlass = usePlayerStore((s) => s.setReduceGlass);
+  const setFullscreenBgMode = usePlayerStore((s) => s.setFullscreenBgMode);
+  const setAudioQuality = usePlayerStore((s) => s.setAudioQuality);
   const setAutoplay = usePlayerStore((s) => s.setAutoplay);
-  const setSpicyLyricsKey = usePlayerStore((s) => s.setSpicyLyricsKey);
   const clearRecentlyPlayed = usePlayerStore((s) => s.clearRecentlyPlayed);
-
-  const queryClient = useQueryClient();
-  const [lyricsCleared, setLyricsCleared] = useState(false);
-
-  const handleClearLyricsCache = async () => {
-    await clearLyricsCache();
-    queryClient.removeQueries({ queryKey: ["lyrics"] });
-    setLyricsCleared(true);
-    window.setTimeout(() => setLyricsCleared(false), 2000);
-  };
 
   const modes: Array<{ id: ThemeMode; label: string }> = [
     { id: "dark", label: "Dark" },
     { id: "light", label: "Light" },
+  ];
+
+  const bgModes: Array<{ id: FullscreenBgMode; label: string }> = [
+    { id: "video", label: "Music video" },
+    { id: "cover", label: "Motion cover" },
   ];
 
   return (
@@ -121,6 +132,42 @@ export function SettingsPage() {
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <div className="text-sm font-semibold text-[var(--text-primary)]">
+              Fullscreen background
+            </div>
+            <div className="text-[13px] text-[var(--text-secondary)]">
+              {fullscreenBgMode === "video"
+                ? "Plays the blurred official music video when available."
+                : "Uses animated album artwork motion."}
+            </div>
+          </div>
+          <div className="flex items-center gap-5 text-sm font-semibold">
+            {bgModes.map((item) => {
+              const active = fullscreenBgMode === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setFullscreenBgMode(item.id)}
+                  aria-pressed={active}
+                  className={`relative pb-1 transition-colors ${
+                    active
+                      ? "text-[var(--primary)]"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {item.label}
+                  {active && (
+                    <span className="absolute right-0 bottom-0 left-0 h-[2px] rounded-full bg-[var(--primary)]" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div className="flex items-center justify-between gap-4">
           <div>
             <div className="text-sm font-semibold text-[var(--text-primary)]">
@@ -153,6 +200,38 @@ export function SettingsPage() {
           Playback
         </h2>
 
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <div className="text-sm font-semibold text-[var(--text-primary)]">Audio quality</div>
+            <div className="text-[13px] text-[var(--text-secondary)]">
+              {(AUDIO_QUALITY_OPTIONS.find((opt) => opt.id === audioQuality) ?? AUDIO_QUALITY_OPTIONS[3]!).desc}
+            </div>
+          </div>
+          <div className="flex items-center gap-5 text-sm font-semibold">
+            {AUDIO_QUALITY_OPTIONS.map((item) => {
+              const active = audioQuality === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setAudioQuality(item.id)}
+                  aria-pressed={active}
+                  className={`relative pb-1 transition-colors ${
+                    active
+                      ? "text-[var(--primary)]"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {item.label}
+                  {active && (
+                    <span className="absolute right-0 bottom-0 left-0 h-[2px] rounded-full bg-[var(--primary)]" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div className="flex items-center justify-between gap-4">
           <div>
             <div className="text-sm font-semibold text-[var(--text-primary)]">
@@ -182,70 +261,8 @@ export function SettingsPage() {
 
       <section className="flex flex-col gap-5">
         <h2 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
-          Library &amp; Lyrics
+          Library
         </h2>
-
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <div className="text-sm font-semibold text-[var(--text-primary)]">
-              Lyrics fallback chain
-            </div>
-            <div className="text-[13px] text-[var(--text-secondary)]">
-              Synced syllable and LRC sources checked in order.
-            </div>
-          </div>
-          <div className="text-[13px] font-medium text-[var(--text-primary)]">
-            Spicy Lyrics &rarr; BetterLyrics &rarr; LRCLIB &rarr; YouTube Music
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <div className="text-sm font-semibold text-[var(--text-primary)]">
-              Spicy Lyrics API key (optional)
-            </div>
-            <div className="text-[13px] text-[var(--text-secondary)]">
-              Key from developers.spicylyrics.org, stored locally in your browser.
-            </div>
-          </div>
-          <div className="flex items-center gap-3">
-            <input
-              type="password"
-              value={spicyLyricsKey}
-              onChange={(e) => setSpicyLyricsKey(e.target.value)}
-              placeholder="sl_pk_... or sl_sk_..."
-              aria-label="Spicy Lyrics API key"
-              className="muze-groove w-52 rounded-xl bg-[var(--bg-panel)] px-3.5 py-1.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none"
-            />
-            {spicyLyricsKey && (
-              <button
-                type="button"
-                onClick={() => setSpicyLyricsKey("")}
-                className="text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--primary)]"
-              >
-                Clear
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <div className="text-sm font-semibold text-[var(--text-primary)]">
-              Lyrics cache
-            </div>
-            <div className="text-[13px] text-[var(--text-secondary)]">
-              Synced and plain lyrics are cached locally in IndexedDB for instant repeat plays.
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={handleClearLyricsCache}
-            className="text-sm font-semibold text-[var(--text-secondary)] hover:text-[var(--primary)]"
-          >
-            {lyricsCleared ? "Cleared" : "Clear lyrics cache"}
-          </button>
-        </div>
 
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
@@ -289,6 +306,14 @@ export function SettingsPage() {
           <div className="flex items-center justify-between">
             <span className="text-[var(--text-primary)]">Mute / Unmute</span>
             <span className="font-mono text-xs text-[var(--text-secondary)]">M</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[var(--text-primary)]">Fullscreen mode</span>
+            <span className="font-mono text-xs text-[var(--text-secondary)]">F</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[var(--text-primary)]">Exit overlay</span>
+            <span className="font-mono text-xs text-[var(--text-secondary)]">Esc</span>
           </div>
         </div>
       </section>

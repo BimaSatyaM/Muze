@@ -1,14 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router";
-import { PlayIcon, ShuffleIcon } from "../components/Icons.tsx";
+import { PauseIcon, PlayIcon, ShuffleIcon } from "../components/Icons.tsx";
+import { DetailPageSkeleton } from "../components/Skeletons.tsx";
 import { TrackRow } from "../components/TrackRow.tsx";
 import { getAlbum } from "../lib/api.ts";
 import { handleCoverError } from "../lib/cover.ts";
-import { usePlayerStore } from "../store/player.ts";
+import { usePlayerStore, type QueueContext } from "../store/player.ts";
 
 export function AlbumPage() {
   const { id } = useParams<{ id: string }>();
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const queueContext = usePlayerStore((s) => s.queueContext);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
   const playQueue = usePlayerStore((s) => s.playQueue);
+  const togglePlay = usePlayerStore((s) => s.togglePlay);
 
   const { data: album, isLoading, error } = useQuery({
     queryKey: ["album", id],
@@ -18,11 +23,7 @@ export function AlbumPage() {
   });
 
   if (isLoading) {
-    return (
-      <div className="muze-right-pad px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
-        <p className="text-sm text-[var(--text-secondary)]">Loading album...</p>
-      </div>
-    );
+    return <DetailPageSkeleton shape="square" label="Loading album..." />;
   }
 
   if (error || !album) {
@@ -37,6 +38,17 @@ export function AlbumPage() {
       </div>
     );
   }
+
+  const albumContext: QueueContext = {
+    name: album.title,
+    kind: "album",
+    albumId: album.id,
+    subtitle: album.artist,
+    ...(album.thumbnailUrl ? { thumbnailUrl: album.thumbnailUrl } : {}),
+    to: `/album/${encodeURIComponent(album.id)}`,
+  };
+
+  const isAlbumActive = Boolean(currentTrack && queueContext?.albumId === album.id);
 
   return (
     <div className="muze-right-pad flex flex-col gap-8 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
@@ -79,15 +91,21 @@ export function AlbumPage() {
             <div className="flex items-center gap-4 pt-2">
               <button
                 type="button"
-                onClick={() => playQueue(album.tracks)}
+                onClick={() =>
+                  isAlbumActive ? togglePlay() : playQueue(album.tracks, { context: albumContext })
+                }
                 className="muze-btn-primary inline-flex items-center gap-2 rounded-full px-5 py-2 text-sm font-semibold"
               >
-                <PlayIcon className="h-4 w-4" />
-                <span>Play all</span>
+                {isAlbumActive && isPlaying ? (
+                  <PauseIcon className="h-4 w-4" />
+                ) : (
+                  <PlayIcon className="h-4 w-4" />
+                )}
+                <span>{isAlbumActive ? (isPlaying ? "Pause" : "Resume") : "Play all"}</span>
               </button>
               <button
                 type="button"
-                onClick={() => playQueue(album.tracks, { shuffle: true })}
+                onClick={() => playQueue(album.tracks, { shuffle: true, context: albumContext })}
                 className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
                 <ShuffleIcon className="h-4 w-4" />
@@ -103,7 +121,13 @@ export function AlbumPage() {
       ) : (
         <div className="flex flex-col gap-0.5">
           {album.tracks.map((track, idx) => (
-            <TrackRow key={`${track.id}-${idx}`} track={track} index={idx} queue={album.tracks} />
+            <TrackRow
+              key={`${track.id}-${idx}`}
+              track={track}
+              index={idx}
+              queue={album.tracks}
+              context={albumContext}
+            />
           ))}
         </div>
       )}

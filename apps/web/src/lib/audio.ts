@@ -11,6 +11,40 @@ const globalAudio = globalThis as typeof globalThis & {
 // Persist subscribers across Vite HMR so mounted UI components stay synced
 const sharedListeners = (globalAudio.__muzeAudioListeners__ ??= new Set<TimeListener>());
 
+const LAST_POS_KEY = "muze-last-pos";
+
+function readSavedPosition(trackId: string, durationSec: number): number {
+  try {
+    const raw = localStorage.getItem(LAST_POS_KEY);
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw) as { id?: unknown; sec?: unknown };
+    if (parsed.id !== trackId || typeof parsed.sec !== "number" || !Number.isFinite(parsed.sec)) {
+      return 0;
+    }
+    if (parsed.sec <= 0) return 0;
+    if (durationSec > 1 && parsed.sec >= durationSec - 1) return 0;
+    return parsed.sec;
+  } catch {
+    return 0;
+  }
+}
+
+function savePosition(trackId: string, sec: number): void {
+  try {
+    localStorage.setItem(LAST_POS_KEY, JSON.stringify({ id: trackId, sec: Math.max(0, Math.floor(sec)) }));
+  } catch {
+    // Ignore storage quota or private mode errors
+  }
+}
+
+function clearSavedPosition(): void {
+  try {
+    localStorage.removeItem(LAST_POS_KEY);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 class AudioEngine {
   private audio = new Audio();
   private listeners = sharedListeners;
@@ -21,6 +55,8 @@ class AudioEngine {
   private smoothSec = 0;
   private lastTickTime = 0;
   private radioSeedId: string | null = null;
+  private pendingSeekSec = 0;
+  private lastSavedAt = 0;
 
   constructor() {
     this.audio.preload = "auto";
@@ -30,6 +66,7 @@ class AudioEngine {
     this.audio.addEventListener(
       "loadedmetadata",
       () => {
+        this.applyPendingSeek();
         this.anchorClock();
         this.emit(this.smoothSec);
         this.syncPositionState();
@@ -40,6 +77,7 @@ class AudioEngine {
     this.audio.addEventListener(
       "canplay",
       () => {
+        this.applyPendingSeek();
         usePlayerStore.getState().setLoading(false);
       },
       { signal },
@@ -65,6 +103,8 @@ class AudioEngine {
         if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
         this.stopLoop();
         this.anchorClock();
+        const pausedTrack = usePlayerStore.getState().currentTrack;
+        if (pausedTrack) savePosition(pausedTrack.id, this.audio.currentTime || 0);
         this.emit(this.smoothSec);
         this.syncPositionState();
       },
@@ -74,6 +114,7 @@ class AudioEngine {
     this.audio.addEventListener(
       "ended",
       () => {
+        clearSavedPosition();
         const state = usePlayerStore.getState();
         if (state.repeat === "one") {
           this.audio.currentTime = 0;
@@ -103,6 +144,23 @@ class AudioEngine {
         } else if (this.audio.paused) {
           this.emit(this.audio.currentTime || 0);
         }
+        if (!this.audio.paused) {
+          const now = performance.now();
+          if (now - this.lastSavedAt >= 2000) {
+            this.lastSavedAt = now;
+            const track = usePlayerStore.getState().currentTrack;
+            if (track) savePosition(track.id, this.audio.currentTime || 0);
+          }
+        }
+      },
+      { signal },
+    );
+
+    window.addEventListener(
+      "pagehide",
+      () => {
+        const track = usePlayerStore.getState().currentTrack;
+        if (track) savePosition(track.id, this.getCurrentTime());
       },
       { signal },
     );
@@ -114,13 +172,29 @@ class AudioEngine {
 
       if (state.currentTrack?.id !== prev.currentTrack?.id) {
         if (state.currentTrack) {
-          this.loadAndPlay(state.currentTrack.sourceId);
-          this.updateMediaSession();
-          const nextUp = state.queue[state.queueIndex + 1];
-          if (nextUp) prepareTrack(nextUp.sourceId);
-          this.fillRadioIfNeeded();
+          if (state.isPlaying) {
+            this.pendingSeekSec = 0;
+            clearSavedPosition();
+            this.loadAndPlay(state.currentTrack.sourceId, 0);
+            this.updateMediaSession();
+            const nextUp = state.queue[state.queueIndex + 1];
+            if (nextUp) prepareTrack(nextUp.sourceId);
+            this.fillRadioIfNeeded();
+          } else {
+            this.loadedId = null;
+            this.pendingSeekSec = readSavedPosition(
+              state.currentTrack.id,
+              state.currentTrack.durationSec,
+            );
+            this.smoothSec = this.pendingSeekSec;
+            this.updateMediaSession();
+            prepareTrack(state.currentTrack.sourceId);
+            this.emit(this.pendingSeekSec);
+          }
         } else {
           this.radioSeedId = null;
+          this.pendingSeekSec = 0;
+          clearSavedPosition();
           this.audio.pause();
           this.audio.removeAttribute("src");
           this.audio.load();
@@ -141,25 +215,67 @@ class AudioEngine {
         this.fillRadioIfNeeded();
       }
 
-      if (state.isPlaying !== prev.isPlaying && this.loadedId) {
-        if (state.isPlaying && this.audio.paused) {
-          void this.audio.play().catch(() => {
-            usePlayerStore.getState().setPlaying(false);
-          });
-        } else if (!state.isPlaying && !this.audio.paused) {
-          this.audio.pause();
+      if (state.audioQuality !== prev.audioQuality) {
+        if (state.currentTrack && this.loadedId === state.currentTrack.sourceId) {
+          const pos = this.getCurrentTime();
+          if (state.isPlaying) {
+            usePlayerStore.getState().setLoading(true);
+            this.loadAndPlay(state.currentTrack.sourceId, pos);
+          } else {
+            this.loadedId = null;
+            this.pendingSeekSec = pos;
+            prepareTrack(state.currentTrack.sourceId, state.audioQuality);
+          }
+        }
+        if (state.queueIndex >= 0) {
+          const nextUp = state.queue[state.queueIndex + 1];
+          if (nextUp) prepareTrack(nextUp.sourceId, state.audioQuality);
+        }
+      }
+
+      if (state.isPlaying !== prev.isPlaying) {
+        if (
+          state.isPlaying &&
+          state.currentTrack &&
+          (!this.loadedId || this.loadedId !== state.currentTrack.sourceId || Boolean(this.audio.error))
+        ) {
+          usePlayerStore.getState().setLoading(true);
+          this.loadAndPlay(state.currentTrack.sourceId, this.pendingSeekSec);
+          this.updateMediaSession();
+          const nextUp = state.queue[state.queueIndex + 1];
+          if (nextUp) prepareTrack(nextUp.sourceId);
+          this.fillRadioIfNeeded();
+        } else if (this.loadedId) {
+          if (state.isPlaying && this.audio.paused) {
+            void this.audio.play().catch(() => {
+              usePlayerStore.getState().setPlaying(false);
+            });
+          } else if (!state.isPlaying && !this.audio.paused) {
+            this.audio.pause();
+          }
         }
       }
     });
 
     this.bindMediaSession();
+
+    const initial = usePlayerStore.getState();
+    if (initial.currentTrack && !initial.isPlaying) {
+      this.pendingSeekSec = readSavedPosition(
+        initial.currentTrack.id,
+        initial.currentTrack.durationSec,
+      );
+      this.smoothSec = this.pendingSeekSec;
+      this.updateMediaSession();
+      prepareTrack(initial.currentTrack.sourceId);
+    }
   }
 
   private fillRadioIfNeeded(): void {
     const state = usePlayerStore.getState();
     const track = state.currentTrack;
     if (!track || !state.autoplay || state.repeat !== "off") return;
-    if (state.queueIndex < state.queue.length - 1) return;
+    if (state.queue.length - 1 - state.queueIndex > 1) return;
     if (this.radioSeedId === track.id) return;
 
     this.radioSeedId = track.id;
@@ -170,18 +286,29 @@ class AudioEngine {
     });
   }
 
+  private applyPendingSeek(): void {
+    if (this.pendingSeekSec <= 0) return;
+    const target = Number.isFinite(this.audio.duration)
+      ? Math.max(0, Math.min(this.pendingSeekSec, Math.max(0, this.audio.duration - 0.5)))
+      : this.pendingSeekSec;
+    this.audio.currentTime = target;
+    this.pendingSeekSec = 0;
+    this.anchorClock();
+  }
+
   private anchorClock(): void {
     this.smoothSec = this.audio.currentTime || 0;
     this.lastTickTime = performance.now();
   }
 
-  private loadAndPlay(sourceId: string): void {
+  private loadAndPlay(sourceId: string, startSec = 0): void {
     this.audio.pause();
     this.loadedId = sourceId;
-    this.audio.src = getStreamUrl(sourceId);
-    this.smoothSec = 0;
+    this.pendingSeekSec = startSec;
+    this.audio.src = getStreamUrl(sourceId, usePlayerStore.getState().audioQuality);
+    this.smoothSec = startSec;
     this.lastTickTime = performance.now();
-    this.emit(0);
+    this.emit(startSec);
     void this.audio.play().catch(() => {
       usePlayerStore.getState().setPlaying(false);
       usePlayerStore.getState().setLoading(false);
@@ -281,22 +408,36 @@ class AudioEngine {
   }
 
   getCurrentTime(): number {
+    if (!this.loadedId) return this.pendingSeekSec;
     return this.audio.paused ? (this.audio.currentTime || 0) : this.smoothSec;
   }
 
   seek(seconds: number): void {
-    if (!this.loadedId || !Number.isFinite(seconds)) return;
+    if (!Number.isFinite(seconds)) return;
+    if (!this.loadedId) {
+      const track = usePlayerStore.getState().currentTrack;
+      if (!track) return;
+      const maxDuration = track.durationSec > 0 ? track.durationSec : seconds;
+      const clamped = Math.min(maxDuration, Math.max(0, seconds));
+      this.pendingSeekSec = clamped;
+      this.smoothSec = clamped;
+      savePosition(track.id, clamped);
+      this.emit(clamped);
+      return;
+    }
     const maxDuration = Number.isFinite(this.audio.duration) ? this.audio.duration : seconds;
     const clamped = Math.min(maxDuration, Math.max(0, seconds));
     this.audio.currentTime = clamped;
     this.smoothSec = clamped;
     this.lastTickTime = performance.now();
+    const track = usePlayerStore.getState().currentTrack;
+    if (track) savePosition(track.id, clamped);
     this.emit(clamped);
     this.syncPositionState();
   }
 
   restartOrPrev(): void {
-    if (this.loadedId && this.getCurrentTime() > 3) {
+    if (this.getCurrentTime() > 3) {
       this.seek(0);
       return;
     }

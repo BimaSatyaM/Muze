@@ -1,27 +1,68 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
-import { useQuery } from "@tanstack/react-query";
-import { searchCatalog, prepareTrack } from "../lib/api.ts";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { getBrowseCovers, prepareTrack, searchCatalog } from "../lib/api.ts";
 import { handleCoverError } from "../lib/cover.ts";
-import { CloseIcon, PlayIcon, SearchIcon } from "../components/Icons.tsx";
+import { ChevronDownIcon, CloseIcon, PlayIcon, SearchIcon } from "../components/Icons.tsx";
+import { SearchBar } from "../components/SearchBar.tsx";
+import { SearchResultsSkeleton } from "../components/Skeletons.tsx";
 import { TrackRow } from "../components/TrackRow.tsx";
 import { usePlayerStore } from "../store/player.ts";
 
 const BROWSE_MOODS = [
-  { label: "Late Night", query: "late night chill", bg: "#26323D" },
-  { label: "Acoustic", query: "acoustic sessions", bg: "#3B2A22" },
-  { label: "Ambient", query: "ambient instrumental", bg: "#263832" },
-  { label: "Indie Folk", query: "indie folk", bg: "#422A24" },
-  { label: "Lo-Fi Beats", query: "lofi beats", bg: "#2D2834" },
-  { label: "Focus", query: "focus study music", bg: "#343026" },
+  {
+    label: "Late Night",
+    query: "late night chill",
+    bg: "#121b29",
+    ambient:
+      "radial-gradient(circle at 82% 80%, rgba(96, 152, 224, 0.42), transparent 62%), radial-gradient(circle at 18% 18%, rgba(58, 92, 148, 0.28), transparent 58%)",
+  },
+  {
+    label: "Acoustic",
+    query: "acoustic sessions",
+    bg: "#2c1b12",
+    ambient:
+      "radial-gradient(circle at 82% 80%, rgba(226, 154, 78, 0.44), transparent 62%), radial-gradient(circle at 18% 18%, rgba(154, 92, 46, 0.28), transparent 58%)",
+  },
+  {
+    label: "Ambient",
+    query: "ambient instrumental",
+    bg: "#132622",
+    ambient:
+      "radial-gradient(circle at 82% 80%, rgba(86, 184, 156, 0.38), transparent 62%), radial-gradient(circle at 18% 18%, rgba(44, 108, 94, 0.28), transparent 58%)",
+  },
+  {
+    label: "Indie Folk",
+    query: "indie folk",
+    bg: "#321b16",
+    ambient:
+      "radial-gradient(circle at 82% 80%, rgba(224, 122, 86, 0.42), transparent 62%), radial-gradient(circle at 18% 18%, rgba(164, 76, 52, 0.26), transparent 58%)",
+  },
+  {
+    label: "Lo-Fi Beats",
+    query: "lofi beats",
+    bg: "#1f1829",
+    ambient:
+      "radial-gradient(circle at 82% 80%, rgba(176, 134, 196, 0.38), transparent 62%), radial-gradient(circle at 18% 18%, rgba(208, 128, 138, 0.22), transparent 58%)",
+  },
+  {
+    label: "Focus",
+    query: "deep focus piano",
+    bg: "#1f2119",
+    ambient:
+      "radial-gradient(circle at 82% 80%, rgba(174, 184, 126, 0.36), transparent 62%), radial-gradient(circle at 18% 18%, rgba(114, 128, 98, 0.26), transparent 58%)",
+  },
 ] as const;
 
 export function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialQuery = searchParams.get("q") ?? "";
+  const initialQuery = (searchParams.get("q") ?? "").trim();
 
   const [input, setInput] = useState(initialQuery);
-  const [submitted, setSubmitted] = useState(initialQuery.trim());
+  const [submitted, setSubmitted] = useState(initialQuery);
+  const [showMoreSongs, setShowMoreSongs] = useState(false);
+
+  const lastUrlQueryRef = useRef(initialQuery);
 
   const playTrack = usePlayerStore((s) => s.playTrack);
   const recentSearches = usePlayerStore((s) => s.recentSearches);
@@ -31,17 +72,25 @@ export function SearchPage() {
 
   useEffect(() => {
     const paramQ = (searchParams.get("q") ?? "").trim();
-    if (paramQ && paramQ !== submitted) {
+    if (paramQ !== lastUrlQueryRef.current) {
+      lastUrlQueryRef.current = paramQ;
       setInput(paramQ);
       setSubmitted(paramQ);
     }
-  }, [searchParams, submitted]);
+  }, [searchParams]);
 
-  const { data: results, isFetching, error } = useQuery({
+  const { data: browseCovers = {} } = useQuery({
+    queryKey: ["browse-covers"],
+    queryFn: () => getBrowseCovers(BROWSE_MOODS),
+    staleTime: 1000 * 60 * 60,
+  });
+
+  const { data: results, isFetching, isPlaceholderData, error } = useQuery({
     queryKey: ["search", submitted],
-    queryFn: () => searchCatalog(submitted),
+    queryFn: ({ signal }) => searchCatalog(submitted, signal),
     enabled: submitted.length > 0,
     staleTime: 1000 * 60 * 5,
+    placeholderData: keepPreviousData,
   });
 
   const runSearch = (query: string) => {
@@ -49,20 +98,21 @@ export function SearchPage() {
     if (!trimmed) return;
     setInput(trimmed);
     setSubmitted(trimmed);
+    lastUrlQueryRef.current = trimmed;
     setSearchParams({ q: trimmed });
     addRecentSearch(trimmed);
   };
 
-  const onSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    runSearch(input);
-  };
-
-  const tracks = results?.tracks ?? [];
-  const artists = results?.artists ?? [];
-  const albums = results?.albums ?? [];
+  const activeResults = submitted ? results : undefined;
+  const tracks = activeResults?.tracks ?? [];
+  const artists = activeResults?.artists ?? [];
+  const albums = activeResults?.albums ?? [];
   const topTrack = tracks[0] ?? null;
   const hasAnyResults = tracks.length > 0 || artists.length > 0 || albums.length > 0;
+
+  useEffect(() => {
+    setShowMoreSongs(false);
+  }, [submitted]);
 
   useEffect(() => {
     if (topTrack) prepareTrack(topTrack.sourceId);
@@ -72,44 +122,26 @@ export function SearchPage() {
     <div className="muze-right-pad flex flex-col gap-8 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
       <header className="flex flex-col gap-4">
         <h1 className="text-[28px] font-bold tracking-[-0.02em]">Search</h1>
-        <form onSubmit={onSubmit} className="flex max-w-2xl items-center gap-3">
-          <label htmlFor="muze-search" className="sr-only">
-            Search songs or artists
-          </label>
-          <div className="muze-groove flex flex-1 items-center gap-3 rounded-xl bg-[var(--bg-panel)] px-4 py-2.5">
-            <SearchIcon className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
-            <input
-              id="muze-search"
-              type="text"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder="Song title, artist, or album..."
-              autoFocus
-              className="w-full bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none"
-            />
-            {input && (
-              <button
-                type="button"
-                onClick={() => {
-                  setInput("");
-                  setSubmitted("");
-                  setSearchParams({});
-                }}
-                aria-label="Clear search"
-                className="text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              >
-                <CloseIcon className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-          <button
-            type="submit"
-            disabled={!input.trim() || isFetching}
-            className="muze-btn-primary rounded-full px-5 py-2.5 text-sm font-semibold"
-          >
-            {isFetching ? "Searching..." : "Search"}
-          </button>
-        </form>
+        <SearchBar
+          value={input}
+          onChange={(val) => {
+            setInput(val);
+            if (!val.trim()) {
+              setSubmitted("");
+              lastUrlQueryRef.current = "";
+              setSearchParams({}, { replace: true });
+            }
+          }}
+          onSubmitQuery={runSearch}
+          onClear={() => {
+            setInput("");
+            setSubmitted("");
+            lastUrlQueryRef.current = "";
+            setSearchParams({}, { replace: true });
+          }}
+          autoFocus
+          className="max-w-lg"
+        />
       </header>
 
       {error && (
@@ -118,20 +150,21 @@ export function SearchPage() {
         </p>
       )}
 
-      {submitted && isFetching && (
-        <p className="text-sm text-[var(--text-secondary)]">
-          Searching YouTube Music for &ldquo;{submitted}&rdquo;...
-        </p>
-      )}
+      {submitted && isFetching && !activeResults && <SearchResultsSkeleton />}
 
-      {submitted && !isFetching && results && !hasAnyResults && (
+      {submitted && !isFetching && activeResults && !hasAnyResults && (
         <p className="text-sm text-[var(--text-secondary)]">
           No results matched &ldquo;{submitted}&rdquo;. Try a different spelling or artist name.
         </p>
       )}
 
+      {activeResults && hasAnyResults && (
+        <div
+          className={`flex flex-col gap-8 ${isPlaceholderData && isFetching ? "opacity-65 transition-opacity" : ""}`}
+        >
+
       {tracks.length > 0 && topTrack && (
-        <section className="grid grid-cols-1 gap-8 lg:grid-cols-[310px_1fr]">
+        <section className="grid grid-cols-1 items-start gap-8 lg:grid-cols-[310px_1fr]">
           <div className="flex flex-col gap-3">
             <h2 className="text-sm font-semibold text-[var(--text-primary)]">Top result</h2>
             <div className="relative flex flex-col gap-4 rounded-xl bg-[var(--bg-panel)] p-5">
@@ -194,10 +227,28 @@ export function SearchPage() {
               </span>
             </div>
             <div className="flex flex-col gap-0.5">
-              {tracks.slice(0, 6).map((track, idx) => (
+              {(showMoreSongs ? tracks : tracks.slice(0, 6)).map((track, idx) => (
                 <TrackRow key={track.id} track={track} index={idx} queue={[track]} />
               ))}
             </div>
+            {tracks.length > 6 && (
+              <button
+                type="button"
+                aria-expanded={showMoreSongs}
+                onClick={() => setShowMoreSongs((v) => !v)}
+                className="mt-1 inline-flex items-center gap-1.5 self-start px-3 py-1 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+              >
+                <span>{showMoreSongs ? "Show less" : "More songs"}</span>
+                {!showMoreSongs && (
+                  <span className="tabular-nums opacity-65">{tracks.length - 6}</span>
+                )}
+                <ChevronDownIcon
+                  className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ${
+                    showMoreSongs ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+            )}
           </div>
         </section>
       )}
@@ -274,30 +325,61 @@ export function SearchPage() {
           </div>
         </section>
       )}
-
-      {tracks.length > 6 && (
-        <section className="flex flex-col gap-1">
-          <h2 className="mb-2 text-sm font-semibold text-[var(--text-primary)]">More songs</h2>
-          {tracks.slice(6).map((track, idx) => (
-            <TrackRow key={track.id} track={track} index={idx + 6} queue={[track]} />
-          ))}
-        </section>
+        </div>
       )}
 
       <section className="flex flex-col gap-3.5">
         <h2 className="text-[18px] font-bold tracking-[-0.02em]">Browse</h2>
         <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-6">
-          {BROWSE_MOODS.map((mood) => (
-            <button
-              key={mood.label}
-              type="button"
-              onClick={() => runSearch(mood.query)}
-              style={{ backgroundColor: mood.bg }}
-              className="muze-cover-edge relative flex h-24 items-start justify-start overflow-hidden rounded-xl p-4 text-left text-sm font-bold text-[#f6ede4] transition-transform duration-150 hover:scale-[1.02]"
-            >
-              <span>{mood.label}</span>
-            </button>
-          ))}
+          {BROWSE_MOODS.map((mood) => {
+            const cover = browseCovers[mood.label];
+            return (
+              <button
+                key={mood.label}
+                type="button"
+                onClick={() => runSearch(mood.query)}
+                style={{ backgroundColor: mood.bg }}
+                className="muze-cover-edge group relative flex h-[108px] items-start justify-start overflow-hidden rounded-xl p-4 text-left text-sm font-bold text-[#f6ede4] transition-transform duration-150 hover:scale-[1.02]"
+              >
+                {cover && (
+                  <img
+                    src={cover}
+                    alt=""
+                    aria-hidden="true"
+                    loading="lazy"
+                    decoding="async"
+                    onError={handleCoverError}
+                    className="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover opacity-30 blur-2xl saturate-150 transition-opacity duration-300 group-hover:opacity-40"
+                  />
+                )}
+                <div
+                  aria-hidden="true"
+                  style={{ backgroundImage: mood.ambient }}
+                  className="pointer-events-none absolute inset-0"
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 bg-gradient-to-br from-black/25 via-transparent to-black/35"
+                />
+                <span className="relative z-10 max-w-[78%] leading-snug drop-shadow-[0_1px_6px_rgba(0,0,0,0.4)]">
+                  {mood.label}
+                </span>
+                {cover && (
+                  <img
+                    src={cover}
+                    alt=""
+                    aria-hidden="true"
+                    width={68}
+                    height={68}
+                    loading="lazy"
+                    decoding="async"
+                    onError={handleCoverError}
+                    className="pointer-events-none absolute -right-2 -bottom-3 z-10 h-[68px] w-[68px] rotate-[18deg] rounded-lg object-cover shadow-[0_10px_22px_rgba(0,0,0,0.48)] transition-transform duration-200 group-hover:scale-105 group-hover:rotate-[13deg]"
+                  />
+                )}
+              </button>
+            );
+          })}
         </div>
       </section>
 

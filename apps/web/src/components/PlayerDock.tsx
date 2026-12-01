@@ -1,9 +1,13 @@
 import { useEffect, useRef } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { formatTime } from "@muze/core";
+import { warmTrackMusicVideo } from "../lib/api.ts";
 import { audioEngine } from "../lib/audio.ts";
 import { handleCoverError } from "../lib/cover.ts";
 import { usePlayerStore } from "../store/player.ts";
+import { AddToPlaylistButton } from "./AddToPlaylistButton.tsx";
 import {
+  FullscreenIcon,
   HeadphonesLyricsIcon,
   HeartIcon,
   NextIcon,
@@ -27,7 +31,9 @@ export function PlayerDock() {
   const repeat = usePlayerStore((s) => s.repeat);
   const nowPlayingOpen = usePlayerStore((s) => s.nowPlayingOpen);
   const fullscreenLyricsOpen = usePlayerStore((s) => s.fullscreenLyricsOpen);
-  const likedTracks = usePlayerStore((s) => s.likedTracks);
+  const isLiked = usePlayerStore((s) =>
+    s.currentTrack ? s.likedTracks.some((t) => t.id === s.currentTrack?.id) : false,
+  );
 
   const togglePlay = usePlayerStore((s) => s.togglePlay);
   const nextTrack = usePlayerStore((s) => s.nextTrack);
@@ -38,9 +44,11 @@ export function PlayerDock() {
   const toggleNowPlaying = usePlayerStore((s) => s.toggleNowPlaying);
   const toggleFullscreenLyrics = usePlayerStore((s) => s.toggleFullscreenLyrics);
   const setFullscreenLyricsOpen = usePlayerStore((s) => s.setFullscreenLyricsOpen);
+  const setImmersiveFullscreenOpen = usePlayerStore((s) => s.setImmersiveFullscreenOpen);
   const toggleLike = usePlayerStore((s) => s.toggleLike);
 
   const fillRef = useRef<HTMLDivElement>(null);
+  const queryClient = useQueryClient();
   const knobRef = useRef<HTMLDivElement>(null);
   const currentTextRef = useRef<HTMLSpanElement>(null);
   const durationTextRef = useRef<HTMLSpanElement>(null);
@@ -51,8 +59,6 @@ export function PlayerDock() {
   const prevVolumeRef = useRef(0.75);
   const draggingRef = useRef(false);
   const dragSeekSecRef = useRef(0);
-
-  const isLiked = currentTrack ? likedTracks.some((t) => t.id === currentTrack.id) : false;
 
   useEffect(() => {
     return audioEngine.subscribeTime((current, duration) => {
@@ -140,18 +146,21 @@ export function PlayerDock() {
                 </div>
               </div>
             </button>
-            <button
-              type="button"
-              onClick={() => toggleLike(currentTrack)}
-              aria-label={isLiked ? "Remove from liked songs" : "Add to liked songs"}
-              className={`ml-1 shrink-0 p-1.5 transition-colors ${
-                isLiked
-                  ? "text-[var(--primary)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <HeartIcon className="h-4 w-4" filled={isLiked} />
-            </button>
+            <div className="ml-1 flex shrink-0 items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => toggleLike(currentTrack)}
+                aria-label={isLiked ? "Remove from liked songs" : "Add to liked songs"}
+                className={`shrink-0 p-1.5 transition-colors ${
+                  isLiked
+                    ? "text-[var(--primary)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <HeartIcon className="h-4 w-4" filled={isLiked} />
+              </button>
+              <AddToPlaylistButton track={currentTrack} />
+            </div>
           </>
         ) : (
           <div className="text-sm text-[var(--text-secondary)]">
@@ -297,6 +306,23 @@ export function PlayerDock() {
           }`}
         >
           <HeadphonesLyricsIcon className="h-5 w-5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setImmersiveFullscreenOpen(true)}
+          onMouseEnter={() => {
+            if (currentTrack) warmTrackMusicVideo(queryClient, currentTrack);
+          }}
+          onFocus={() => {
+            if (currentTrack) warmTrackMusicVideo(queryClient, currentTrack);
+          }}
+          disabled={!currentTrack}
+          aria-label="Enter fullscreen"
+          title="Fullscreen (F)"
+          className="transition-colors hover:text-[var(--text-primary)]"
+        >
+          <FullscreenIcon className="h-[18px] w-[18px]" />
         </button>
 
         <div className="flex items-center gap-2.5">

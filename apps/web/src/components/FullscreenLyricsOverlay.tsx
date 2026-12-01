@@ -1,16 +1,20 @@
 import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { findActiveLineIndex } from "@muze/core";
-import { CloseIcon } from "./Icons.tsx";
+import { CloseIcon, FullscreenIcon } from "./Icons.tsx";
+import { LyricsSkeleton } from "./Skeletons.tsx";
 import { SyncedLineWords } from "./SyncedLineWords.tsx";
+import { warmTrackMusicVideo } from "../lib/api.ts";
 import { audioEngine } from "../lib/audio.ts";
+import { handleCoverError } from "../lib/cover.ts";
 import { PROVIDER_LABELS, useTrackLyrics } from "../lib/useLyrics.ts";
 import { usePlayerStore } from "../store/player.ts";
 
 function depthClass(distance: number): string {
   if (distance === 0) return "opacity-100 blur-0 scale-100";
-  if (distance === 1) return "opacity-48 blur-[0.5px] scale-[0.985] hover:opacity-85 hover:blur-0";
-  if (distance === 2) return "opacity-32 blur-[1px] scale-[0.98] hover:opacity-85 hover:blur-0";
-  return "opacity-20 blur-[1.5px] scale-[0.975] hover:opacity-85 hover:blur-0";
+  if (distance === 1) return "opacity-56 blur-0 scale-[0.99] hover:opacity-90";
+  if (distance === 2) return "opacity-38 blur-[0.4px] scale-[0.985] hover:opacity-90 hover:blur-0";
+  return "opacity-24 blur-[0.75px] scale-[0.98] hover:opacity-90 hover:blur-0";
 }
 
 function syncLabel(syncType: "word" | "line" | "plain"): string {
@@ -21,9 +25,13 @@ function syncLabel(syncType: "word" | "line" | "plain"): string {
 
 export function FullscreenLyricsOverlay() {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const reduceGlass = usePlayerStore((s) => s.reduceGlass);
   const setFullscreenLyricsOpen = usePlayerStore((s) => s.setFullscreenLyricsOpen);
+  const setImmersiveFullscreenOpen = usePlayerStore((s) => s.setImmersiveFullscreenOpen);
 
   const [activeIndex, setActiveIndex] = useState(-1);
+  const queryClient = useQueryClient();
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const lineRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const lastScrolledLineRef = useRef(-1);
@@ -73,8 +81,45 @@ export function FullscreenLyricsOverlay() {
           src={currentTrack.thumbnailUrl}
           alt=""
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-80 blur-[64px]"
+          onError={handleCoverError}
+          style={{
+            opacity: "var(--lyrics-bg-opacity)",
+            filter: "var(--lyrics-bg-filter)",
+          }}
+          className={`muze-ambient-base pointer-events-none absolute inset-0 h-full w-full object-cover ${
+            isPlaying ? "" : "muze-ambient-paused"
+          }`}
         />
+      )}
+      {currentTrack && !reduceGlass && (
+        <>
+          <img
+            src={currentTrack.thumbnailUrl}
+            alt=""
+            aria-hidden="true"
+            onError={handleCoverError}
+            style={{
+              opacity: "calc(var(--lyrics-bg-opacity) * 0.75)",
+              filter: "var(--lyrics-bg-filter)",
+            }}
+            className={`muze-ambient-orbit-a pointer-events-none absolute -top-[22vmax] -left-[18vmax] h-[110vmax] w-[110vmax] max-w-none rounded-full object-cover ${
+              isPlaying ? "" : "muze-ambient-paused"
+            }`}
+          />
+          <img
+            src={currentTrack.thumbnailUrl}
+            alt=""
+            aria-hidden="true"
+            onError={handleCoverError}
+            style={{
+              opacity: "calc(var(--lyrics-bg-opacity) * 0.6)",
+              filter: "var(--lyrics-bg-filter)",
+            }}
+            className={`muze-ambient-orbit-b pointer-events-none absolute -right-[18vmax] -bottom-[22vmax] h-[100vmax] w-[100vmax] max-w-none rounded-full object-cover ${
+              isPlaying ? "" : "muze-ambient-paused"
+            }`}
+          />
+        </>
       )}
       <div
         aria-hidden="true"
@@ -105,14 +150,32 @@ export function FullscreenLyricsOverlay() {
           <div className="text-sm font-semibold text-[var(--text-primary)]">Lyrics</div>
         )}
 
-        <button
-          type="button"
-          onClick={() => setFullscreenLyricsOpen(false)}
-          aria-label="Exit fullscreen lyrics"
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--track)] text-[var(--text-primary)] transition-opacity hover:opacity-80"
-        >
-          <CloseIcon className="h-4 w-4" />
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setImmersiveFullscreenOpen(true)}
+            onMouseEnter={() => {
+              if (currentTrack) warmTrackMusicVideo(queryClient, currentTrack);
+            }}
+            onFocus={() => {
+              if (currentTrack) warmTrackMusicVideo(queryClient, currentTrack);
+            }}
+            disabled={!currentTrack}
+            aria-label="Enter fullscreen"
+            title="Fullscreen (F)"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--track)] text-[var(--text-primary)] transition-opacity hover:opacity-80"
+          >
+            <FullscreenIcon className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setFullscreenLyricsOpen(false)}
+            aria-label="Exit fullscreen lyrics"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--track)] text-[var(--text-primary)] transition-opacity hover:opacity-80"
+          >
+            <CloseIcon className="h-4 w-4" />
+          </button>
+        </div>
       </header>
 
       <div
@@ -126,11 +189,7 @@ export function FullscreenLyricsOverlay() {
             </p>
           )}
 
-          {currentTrack && isLoading && (
-            <p className="text-lg font-medium text-[var(--text-secondary)]">
-              Loading synced lyrics...
-            </p>
-          )}
+          {currentTrack && isLoading && <LyricsSkeleton variant="fullscreen" />}
 
           {currentTrack && !isLoading && !lyrics && (
             <p className="text-lg font-medium text-[var(--text-secondary)]">

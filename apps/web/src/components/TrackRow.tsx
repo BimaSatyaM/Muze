@@ -1,10 +1,11 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import { Link } from "react-router";
 import { formatTime, type Track } from "@muze/core";
 import { prepareTrack } from "../lib/api.ts";
 import { handleCoverError } from "../lib/cover.ts";
 import { usePlayerStore, type QueueContext } from "../store/player.ts";
-import { EqualizerIcon, HeartIcon, PlusIcon } from "./Icons.tsx";
+import { AddToPlaylistButton } from "./AddToPlaylistButton.tsx";
+import { EqualizerIcon, HeartIcon, QueueAddIcon } from "./Icons.tsx";
 
 interface TrackRowProps {
   track: Track;
@@ -14,15 +15,19 @@ interface TrackRowProps {
   context?: QueueContext;
 }
 
-export function TrackRow({ track, index, queue, compact = false, context }: TrackRowProps) {
-  const currentTrack = usePlayerStore((s) => s.currentTrack);
-  const likedTracks = usePlayerStore((s) => s.likedTracks);
+export const TrackRow = memo(function TrackRow({
+  track,
+  index,
+  queue,
+  compact = false,
+  context,
+}: TrackRowProps) {
+  const isCurrent = usePlayerStore((s) => s.currentTrack?.id === track.id);
+  const isLiked = usePlayerStore((s) => s.likedTracks.some((t) => t.id === track.id));
   const playTrack = usePlayerStore((s) => s.playTrack);
   const toggleLike = usePlayerStore((s) => s.toggleLike);
   const addToQueue = usePlayerStore((s) => s.addToQueue);
 
-  const isCurrent = currentTrack?.id === track.id;
-  const isLiked = likedTracks.some((t) => t.id === track.id);
   const hoverTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -79,6 +84,7 @@ export function TrackRow({ track, index, queue, compact = false, context }: Trac
           width={compact ? 40 : 44}
           height={compact ? 40 : 44}
           loading="lazy"
+          decoding="async"
           onError={handleCoverError}
           className={`muze-cover-edge rounded object-cover ${compact ? "h-10 w-10" : "h-11 w-11"}`}
         />
@@ -123,7 +129,7 @@ export function TrackRow({ track, index, queue, compact = false, context }: Trac
         </div>
       )}
 
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-0.5">
         <button
           type="button"
           onClick={() => addToQueue(track)}
@@ -131,7 +137,7 @@ export function TrackRow({ track, index, queue, compact = false, context }: Trac
           title="Add to queue"
           className="p-1.5 text-[var(--text-secondary)] opacity-0 transition-opacity group-hover:opacity-100 hover:text-[var(--text-primary)] focus-visible:opacity-100"
         >
-          <PlusIcon className="h-4 w-4" />
+          <QueueAddIcon className="h-4 w-4" />
         </button>
         <button
           type="button"
@@ -145,11 +151,12 @@ export function TrackRow({ track, index, queue, compact = false, context }: Trac
         >
           <HeartIcon className="h-4 w-4" filled={isLiked} />
         </button>
+        <AddToPlaylistButton track={track} hoverReveal />
       </div>
 
       <div className="text-right text-[13px] tabular-nums text-[var(--text-secondary)]">
-        {formatTime(track.durationSec)}
+        {track.durationSec > 0 ? formatTime(track.durationSec) : ""}
       </div>
     </div>
   );
-}
+});

@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router";
 import type { Track } from "@muze/core";
-import { CloseIcon, HeartIcon, PlayIcon, ShuffleIcon } from "../components/Icons.tsx";
+import { CameraIcon, CloseIcon, HeartIcon, PauseIcon, PlayIcon, ShuffleIcon } from "../components/Icons.tsx";
 import { PlaylistCover } from "../components/PlaylistCover.tsx";
 import { TrackRow } from "../components/TrackRow.tsx";
 import { handleCoverError } from "../lib/cover.ts";
@@ -54,7 +54,11 @@ export function LibraryPage() {
   const likedTracks = usePlayerStore((s) => s.likedTracks);
   const recentlyPlayed = usePlayerStore((s) => s.recentlyPlayed);
   const playlists = usePlayerStore((s) => s.playlists);
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const queueContext = usePlayerStore((s) => s.queueContext);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
   const playQueue = usePlayerStore((s) => s.playQueue);
+  const togglePlay = usePlayerStore((s) => s.togglePlay);
   const createPlaylist = usePlayerStore((s) => s.createPlaylist);
   const updatePlaylist = usePlayerStore((s) => s.updatePlaylist);
   const deletePlaylist = usePlayerStore((s) => s.deletePlaylist);
@@ -76,6 +80,10 @@ export function LibraryPage() {
   const selectedPlaylist = activePlaylistId
     ? playlists.find((p) => p.id === activePlaylistId) ?? null
     : null;
+  const isSelectedActive = Boolean(
+    selectedPlaylist && currentTrack && queueContext?.playlistId === selectedPlaylist.id,
+  );
+  const isLikedActive = Boolean(currentTrack && queueContext?.kind === "liked");
 
   const albums = useMemo(() => {
     const map = new Map<
@@ -126,7 +134,11 @@ export function LibraryPage() {
     try {
       setCoverError(null);
       const dataUrl = await resizeSquareCover(file);
-      setEditCoverUrl(dataUrl);
+      if (editing) {
+        setEditCoverUrl(dataUrl);
+      } else if (selectedPlaylist) {
+        updatePlaylist(selectedPlaylist.id, { coverUrl: dataUrl });
+      }
     } catch (err) {
       setCoverError(err instanceof Error ? err.message : "Unable to load cover image.");
     }
@@ -157,6 +169,15 @@ export function LibraryPage() {
             Back to Library
           </button>
           <div className="flex items-center gap-5">
+            {!editing && selectedPlaylist.coverUrl && (
+              <button
+                type="button"
+                onClick={() => updatePlaylist(selectedPlaylist.id, { coverUrl: null })}
+                className="text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--primary)]"
+              >
+                Reset cover
+              </button>
+            )}
             <button
               type="button"
               onClick={() => (editing ? setEditing(false) : startEditingPlaylist())}
@@ -177,13 +198,35 @@ export function LibraryPage() {
           </div>
         </div>
 
+        <input
+          ref={coverInputRef}
+          type="file"
+          accept="image/*"
+          onChange={handleCoverPick}
+          className="hidden"
+        />
+
         <header className="flex flex-col gap-5 sm:flex-row sm:items-end">
-          <PlaylistCover
-            tracks={selectedPlaylist.tracks}
-            coverUrl={editing ? (editCoverUrl ?? undefined) : selectedPlaylist.coverUrl}
-            sizeClass="h-36 w-36"
-            radiusClass="rounded-xl"
-          />
+          <button
+            type="button"
+            onClick={() => coverInputRef.current?.click()}
+            aria-label="Change playlist cover photo"
+            title="Choose custom cover photo"
+            className="group relative shrink-0 overflow-hidden rounded-xl text-left"
+          >
+            <PlaylistCover
+              tracks={selectedPlaylist.tracks}
+              coverUrl={editing ? (editCoverUrl ?? undefined) : selectedPlaylist.coverUrl}
+              sizeClass="h-36 w-36"
+              radiusClass="rounded-xl"
+            />
+            <span className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-black/55 text-[#f6ede4] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+              <CameraIcon className="h-6 w-6" />
+              <span className="text-xs font-semibold">
+                {(editing ? editCoverUrl : selectedPlaylist.coverUrl) ? "Change photo" : "Choose photo"}
+              </span>
+            </span>
+          </button>
           {editing ? (
             <form onSubmit={handleSavePlaylist} className="flex max-w-md flex-1 flex-col gap-3">
               <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
@@ -197,13 +240,6 @@ export function LibraryPage() {
                 aria-label="Playlist name"
                 autoFocus
                 className="muze-groove rounded-xl bg-[var(--bg-panel)] px-4 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none"
-              />
-              <input
-                ref={coverInputRef}
-                type="file"
-                accept="image/*"
-                onChange={handleCoverPick}
-                className="hidden"
               />
               <div className="flex flex-wrap items-center gap-4 pt-1">
                 <button
@@ -241,26 +277,45 @@ export function LibraryPage() {
               <span className="text-sm tabular-nums text-[var(--text-secondary)]">
                 {selectedPlaylist.tracks.length} {selectedPlaylist.tracks.length === 1 ? "song" : "songs"}
               </span>
+              {coverError && <p className="text-xs text-[var(--primary)]">{coverError}</p>}
               {selectedPlaylist.tracks.length > 0 && (
                 <div className="flex items-center gap-4 pt-1">
                   <button
                     type="button"
                     onClick={() =>
-                      playQueue(selectedPlaylist.tracks, {
-                        context: { name: selectedPlaylist.name, playlistId: selectedPlaylist.id },
-                      })
+                      isSelectedActive
+                        ? togglePlay()
+                        : playQueue(selectedPlaylist.tracks, {
+                            context: {
+                              name: selectedPlaylist.name,
+                              kind: "playlist",
+                              playlistId: selectedPlaylist.id,
+                              ...(selectedPlaylist.coverUrl ? { thumbnailUrl: selectedPlaylist.coverUrl } : {}),
+                              to: `/library?playlist=${encodeURIComponent(selectedPlaylist.id)}`,
+                            },
+                          })
                     }
                     className="muze-btn-primary inline-flex items-center gap-2 rounded-full px-5 py-2 text-sm font-semibold"
                   >
-                    <PlayIcon className="h-4 w-4" />
-                    <span>Play all</span>
+                    {isSelectedActive && isPlaying ? (
+                      <PauseIcon className="h-4 w-4" />
+                    ) : (
+                      <PlayIcon className="h-4 w-4" />
+                    )}
+                    <span>{isSelectedActive ? (isPlaying ? "Pause" : "Resume") : "Play all"}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() =>
                       playQueue(selectedPlaylist.tracks, {
                         shuffle: true,
-                        context: { name: selectedPlaylist.name, playlistId: selectedPlaylist.id },
+                        context: {
+                          name: selectedPlaylist.name,
+                          kind: "playlist",
+                          playlistId: selectedPlaylist.id,
+                          ...(selectedPlaylist.coverUrl ? { thumbnailUrl: selectedPlaylist.coverUrl } : {}),
+                          to: `/library?playlist=${encodeURIComponent(selectedPlaylist.id)}`,
+                        },
                       })
                     }
                     className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -277,7 +332,7 @@ export function LibraryPage() {
         {selectedPlaylist.tracks.length === 0 ? (
           <div className="flex max-w-md flex-col items-start gap-3">
             <p className="text-sm text-[var(--text-secondary)]">
-              This playlist is empty. Play a song and open Now Playing to add tracks here.
+              This playlist is empty. Click + next to any song or in the player bar to add tracks here.
             </p>
             <Link to="/search" className="text-sm font-semibold text-[var(--primary)] hover:underline">
               Browse songs in Search
@@ -292,7 +347,13 @@ export function LibraryPage() {
                     track={track}
                     index={idx}
                     queue={selectedPlaylist.tracks}
-                    context={{ name: selectedPlaylist.name, playlistId: selectedPlaylist.id }}
+                    context={{
+                      name: selectedPlaylist.name,
+                      kind: "playlist",
+                      playlistId: selectedPlaylist.id,
+                      ...(selectedPlaylist.coverUrl ? { thumbnailUrl: selectedPlaylist.coverUrl } : {}),
+                      to: `/library?playlist=${encodeURIComponent(selectedPlaylist.id)}`,
+                    }}
                   />
                 </div>
                 <button
@@ -429,7 +490,10 @@ export function LibraryPage() {
                 <button
                   type="button"
                   onClick={() =>
-                    playQueue(likedTracks, { shuffle: true, context: { name: "Liked songs" } })
+                    playQueue(likedTracks, {
+                      shuffle: true,
+                      context: { name: "Liked songs", kind: "liked", to: "/library?tab=liked" },
+                    })
                   }
                   className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
@@ -438,11 +502,21 @@ export function LibraryPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => playQueue(likedTracks, { context: { name: "Liked songs" } })}
+                  onClick={() =>
+                    isLikedActive
+                      ? togglePlay()
+                      : playQueue(likedTracks, {
+                          context: { name: "Liked songs", kind: "liked", to: "/library?tab=liked" },
+                        })
+                  }
                   className="muze-btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold"
                 >
-                  <PlayIcon className="h-4 w-4" />
-                  <span>Play all</span>
+                  {isLikedActive && isPlaying ? (
+                    <PauseIcon className="h-4 w-4" />
+                  ) : (
+                    <PlayIcon className="h-4 w-4" />
+                  )}
+                  <span>{isLikedActive ? (isPlaying ? "Pause" : "Resume") : "Play all"}</span>
                 </button>
               </div>
             )}
@@ -465,7 +539,7 @@ export function LibraryPage() {
                   track={track}
                   index={idx}
                   queue={likedTracks}
-                  context={{ name: "Liked songs" }}
+                  context={{ name: "Liked songs", kind: "liked", to: "/library?tab=liked" }}
                 />
               ))}
             </div>

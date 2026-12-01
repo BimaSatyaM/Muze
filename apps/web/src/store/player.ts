@@ -1,13 +1,43 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { upgradeThumbnailUrl, type Playlist, type Track } from "@muze/core";
+import { normalizeAudioQuality, upgradeThumbnailUrl, type AudioQuality, type Playlist, type Track } from "@muze/core";
+
+export type { AudioQuality };
 
 export type RepeatMode = "off" | "all" | "one";
 export type ThemeMode = "dark" | "light";
 export type PaletteFamily = "terracotta" | "periwinkle" | "sage";
+export type FullscreenBgMode = "video" | "cover";
+export type QueueContextKind =
+  | "playlist"
+  | "remote-playlist"
+  | "album"
+  | "artist"
+  | "liked"
+  | "mix";
+
 export interface QueueContext {
   name: string;
+  kind?: QueueContextKind;
   playlistId?: string;
+  remotePlaylistId?: string;
+  albumId?: string;
+  artistId?: string;
+  subtitle?: string;
+  thumbnailUrl?: string;
+  to?: string;
+}
+
+export interface RecentCollection {
+  id: string;
+  kind: "playlist" | "remote-playlist" | "album" | "artist" | "liked";
+  title: string;
+  subtitle?: string;
+  thumbnailUrl: string;
+  to: string;
+  playlistId?: string;
+  remotePlaylistId?: string;
+  albumId?: string;
 }
 
 interface PlayerState {
@@ -24,14 +54,18 @@ interface PlayerState {
   autoplay: boolean;
   nowPlayingOpen: boolean;
   fullscreenLyricsOpen: boolean;
+  immersiveFullscreenOpen: boolean;
 
   likedTracks: Track[];
   recentlyPlayed: Track[];
+  recentCollections: RecentCollection[];
   playlists: Playlist[];
   recentSearches: string[];
   palette: PaletteFamily;
   theme: ThemeMode;
   reduceGlass: boolean;
+  fullscreenBgMode: FullscreenBgMode;
+  audioQuality: AudioQuality;
   spicyLyricsKey: string;
 
   playTrack: (track: Track, queue?: Track[], context?: QueueContext | null) => void;
@@ -56,6 +90,8 @@ interface PlayerState {
   toggleNowPlaying: () => void;
   setFullscreenLyricsOpen: (open: boolean) => void;
   toggleFullscreenLyrics: () => void;
+  setImmersiveFullscreenOpen: (open: boolean) => void;
+  toggleImmersiveFullscreen: () => void;
   toggleLike: (track: Track) => void;
   createPlaylist: (name: string) => string;
   updatePlaylist: (id: string, patch: { name?: string; coverUrl?: string | null }) => void;
@@ -69,6 +105,8 @@ interface PlayerState {
   setPalette: (palette: PaletteFamily) => void;
   setTheme: (theme: ThemeMode) => void;
   setReduceGlass: (reduce: boolean) => void;
+  setFullscreenBgMode: (mode: FullscreenBgMode) => void;
+  setAudioQuality: (quality: AudioQuality) => void;
   setSpicyLyricsKey: (key: string) => void;
 }
 
@@ -79,6 +117,69 @@ function makePlaylistId(): string {
 function normalizeTrack(track: Track): Track {
   const hd = upgradeThumbnailUrl(track.thumbnailUrl);
   return hd === track.thumbnailUrl ? track : { ...track, thumbnailUrl: hd };
+}
+
+function collectionFromContext(
+  context: QueueContext | null | undefined,
+  fallbackThumb: string,
+): RecentCollection | null {
+  if (!context || !context.name) return null;
+  const thumb = upgradeThumbnailUrl(context.thumbnailUrl || fallbackThumb);
+
+  if (context.remotePlaylistId) {
+    return {
+      id: `remote-playlist:${context.remotePlaylistId}`,
+      kind: "remote-playlist",
+      title: context.name,
+      ...(context.subtitle ? { subtitle: context.subtitle } : {}),
+      thumbnailUrl: thumb,
+      to: context.to ?? `/playlist/${encodeURIComponent(context.remotePlaylistId)}`,
+      remotePlaylistId: context.remotePlaylistId,
+    };
+  }
+  if (context.playlistId) {
+    return {
+      id: `playlist:${context.playlistId}`,
+      kind: "playlist",
+      title: context.name,
+      ...(context.subtitle ? { subtitle: context.subtitle } : {}),
+      thumbnailUrl: thumb,
+      to: context.to ?? `/library?playlist=${encodeURIComponent(context.playlistId)}`,
+      playlistId: context.playlistId,
+    };
+  }
+  if (context.albumId) {
+    return {
+      id: `album:${context.albumId}`,
+      kind: "album",
+      title: context.name,
+      ...(context.subtitle ? { subtitle: context.subtitle } : {}),
+      thumbnailUrl: thumb,
+      to: context.to ?? `/album/${encodeURIComponent(context.albumId)}`,
+      albumId: context.albumId,
+    };
+  }
+  if (context.kind === "liked") {
+    return {
+      id: "liked",
+      kind: "liked",
+      title: "Liked songs",
+      thumbnailUrl: "",
+      to: context.to ?? "/library?tab=liked",
+    };
+  }
+  return null;
+}
+
+function syncBrowserFullscreen(open: boolean): void {
+  if (typeof document === "undefined") return;
+  if (open) {
+    if (!document.fullscreenElement) {
+      void document.documentElement.requestFullscreen?.().catch(() => {});
+    }
+  } else if (document.fullscreenElement) {
+    void document.exitFullscreen?.().catch(() => {});
+  }
 }
 
 // shortcut: localStorage holds Phase 1 local library (~5MB cap); upgrade to IndexedDB when playlists grow and offline caching starts
@@ -98,14 +199,18 @@ export const usePlayerStore = create<PlayerState>()(
       autoplay: true,
       nowPlayingOpen: false,
       fullscreenLyricsOpen: false,
+      immersiveFullscreenOpen: false,
 
       likedTracks: [],
       recentlyPlayed: [],
+      recentCollections: [],
       playlists: [],
       recentSearches: [],
       palette: "terracotta",
       theme: "dark",
       reduceGlass: false,
+      fullscreenBgMode: "video",
+      audioQuality: "hifi",
       spicyLyricsKey: "",
 
       playTrack: (rawTrack, queue, context) => {
@@ -119,6 +224,10 @@ export const usePlayerStore = create<PlayerState>()(
           track,
           ...get().recentlyPlayed.filter((t) => t.id !== track.id),
         ].slice(0, 30);
+        const collection = collectionFromContext(context, track.thumbnailUrl);
+        const recentCollections = collection
+          ? [collection, ...get().recentCollections.filter((c) => c.id !== collection.id)].slice(0, 12)
+          : get().recentCollections;
 
         set({
           queue: nextQueue,
@@ -129,6 +238,7 @@ export const usePlayerStore = create<PlayerState>()(
           isLoading: true,
           error: null,
           recentlyPlayed: recent,
+          recentCollections,
         });
       },
 
@@ -248,7 +358,7 @@ export const usePlayerStore = create<PlayerState>()(
 
       togglePlay: () => {
         if (!get().currentTrack) return;
-        set((s) => ({ isPlaying: !s.isPlaying }));
+        set((s) => ({ isPlaying: !s.isPlaying, error: s.isPlaying ? s.error : null }));
       },
 
       setPlaying: (isPlaying) => set({ isPlaying }),
@@ -315,6 +425,15 @@ export const usePlayerStore = create<PlayerState>()(
       toggleNowPlaying: () => set((s) => ({ nowPlayingOpen: !s.nowPlayingOpen })),
       setFullscreenLyricsOpen: (fullscreenLyricsOpen) => set({ fullscreenLyricsOpen }),
       toggleFullscreenLyrics: () => set((s) => ({ fullscreenLyricsOpen: !s.fullscreenLyricsOpen })),
+      setImmersiveFullscreenOpen: (immersiveFullscreenOpen) => {
+        syncBrowserFullscreen(immersiveFullscreenOpen);
+        set({ immersiveFullscreenOpen });
+      },
+      toggleImmersiveFullscreen: () => {
+        const next = !get().immersiveFullscreenOpen;
+        syncBrowserFullscreen(next);
+        set({ immersiveFullscreenOpen: next });
+      },
 
       toggleLike: (rawTrack) =>
         set((s) => {
@@ -343,12 +462,14 @@ export const usePlayerStore = create<PlayerState>()(
       deletePlaylist: (id) =>
         set((s) => ({
           playlists: s.playlists.filter((p) => p.id !== id),
+          recentCollections: s.recentCollections.filter((c) => c.playlistId !== id),
           queueContext: s.queueContext?.playlistId === id ? null : s.queueContext,
         })),
 
       updatePlaylist: (id, patch) =>
-        set((s) => ({
-          playlists: s.playlists.map((p) => {
+        set((s) => {
+          let updatedPlaylist: Playlist | undefined;
+          const playlists = s.playlists.map((p) => {
             if (p.id !== id) return p;
             const nextName = patch.name !== undefined ? patch.name.trim() || p.name : p.name;
             const nextCoverUrl =
@@ -357,14 +478,27 @@ export const usePlayerStore = create<PlayerState>()(
                 : patch.coverUrl === null
                   ? undefined
                   : patch.coverUrl;
-            return {
+            updatedPlaylist = {
               ...p,
               name: nextName,
               coverUrl: nextCoverUrl,
               updatedAt: Date.now(),
             };
-          }),
-        })),
+            return updatedPlaylist;
+          });
+          if (!updatedPlaylist || s.queueContext?.playlistId !== id) {
+            return { playlists };
+          }
+          const nextThumb = updatedPlaylist.coverUrl || updatedPlaylist.tracks[0]?.thumbnailUrl;
+          return {
+            playlists,
+            queueContext: {
+              ...s.queueContext,
+              name: updatedPlaylist.name,
+              ...(nextThumb ? { thumbnailUrl: nextThumb } : { thumbnailUrl: undefined }),
+            },
+          };
+        }),
 
       addTrackToPlaylist: (playlistId, rawTrack) =>
         set((s) => {
@@ -412,42 +546,107 @@ export const usePlayerStore = create<PlayerState>()(
       setPalette: (palette) => set({ palette }),
       setTheme: (theme) => set({ theme }),
       setReduceGlass: (reduceGlass) => set({ reduceGlass }),
+      setFullscreenBgMode: (fullscreenBgMode) => set({ fullscreenBgMode }),
+      setAudioQuality: (audioQuality) => set({ audioQuality: normalizeAudioQuality(audioQuality) }),
       setSpicyLyricsKey: (spicyLyricsKey) => set({ spicyLyricsKey: spicyLyricsKey.trim() }),
     }),
     {
       name: "muze-storage",
       merge: (persistedState, currentState) => {
         const saved = (persistedState ?? {}) as Partial<PlayerState>;
+        const likedTracks = Array.isArray(saved.likedTracks)
+          ? saved.likedTracks.map(normalizeTrack)
+          : currentState.likedTracks;
+        const recentlyPlayed = Array.isArray(saved.recentlyPlayed)
+          ? saved.recentlyPlayed.map(normalizeTrack)
+          : currentState.recentlyPlayed;
+        const playlists = Array.isArray(saved.playlists)
+          ? saved.playlists.map((p) => ({
+              ...p,
+              tracks: Array.isArray(p.tracks) ? p.tracks.map(normalizeTrack) : [],
+            }))
+          : currentState.playlists;
+        const recentCollections = Array.isArray(saved.recentCollections)
+          ? saved.recentCollections
+              .filter((c): c is RecentCollection => Boolean(c && c.id && c.title && c.to))
+              .map((c) => ({
+                ...c,
+                thumbnailUrl: c.thumbnailUrl ? upgradeThumbnailUrl(c.thumbnailUrl) : "",
+              }))
+          : currentState.recentCollections;
+
+        const savedQueue = Array.isArray(saved.queue) ? saved.queue.map(normalizeTrack) : [];
+        const savedIndex = typeof saved.queueIndex === "number" ? saved.queueIndex : -1;
+        const restoredTrack = saved.currentTrack
+          ? normalizeTrack(saved.currentTrack)
+          : (recentlyPlayed[0] ?? null);
+
+        let queue: Track[] = [];
+        let queueIndex = -1;
+        let queueContext: QueueContext | null = null;
+        if (restoredTrack) {
+          if (savedQueue[savedIndex]?.id === restoredTrack.id) {
+            queue = savedQueue;
+            queueIndex = savedIndex;
+            queueContext = saved.queueContext ?? null;
+          } else {
+            const foundIdx = savedQueue.findIndex((t) => t.id === restoredTrack.id);
+            if (foundIdx >= 0) {
+              queue = savedQueue;
+              queueIndex = foundIdx;
+              queueContext = saved.queueContext ?? null;
+            } else {
+              queue = [restoredTrack];
+              queueIndex = 0;
+              queueContext = null;
+            }
+          }
+        }
+
         return {
           ...currentState,
           ...saved,
-          likedTracks: Array.isArray(saved.likedTracks)
-            ? saved.likedTracks.map(normalizeTrack)
-            : currentState.likedTracks,
-          recentlyPlayed: Array.isArray(saved.recentlyPlayed)
-            ? saved.recentlyPlayed.map(normalizeTrack)
-            : currentState.recentlyPlayed,
-          playlists: Array.isArray(saved.playlists)
-            ? saved.playlists.map((p) => ({
-                ...p,
-                tracks: Array.isArray(p.tracks) ? p.tracks.map(normalizeTrack) : [],
-              }))
-            : currentState.playlists,
+          audioQuality: normalizeAudioQuality(saved.audioQuality),
+          currentTrack: restoredTrack,
+          queue,
+          queueIndex,
+          queueContext,
+          isPlaying: false,
+          isLoading: false,
+          error: null,
+          likedTracks,
+          recentlyPlayed,
+          recentCollections,
+          playlists,
         };
       },
-      partialize: (state) => ({
-        autoplay: state.autoplay,
-        nowPlayingOpen: state.nowPlayingOpen,
-        likedTracks: state.likedTracks,
-        recentlyPlayed: state.recentlyPlayed,
-        playlists: state.playlists,
-        recentSearches: state.recentSearches,
-        palette: state.palette,
-        theme: state.theme,
-        reduceGlass: state.reduceGlass,
-        spicyLyricsKey: state.spicyLyricsKey,
-        volume: state.volume,
-      }),
+      partialize: (state) => {
+        const start = state.queueIndex >= 0 ? Math.max(0, state.queueIndex - 10) : 0;
+        const persistedQueue = state.queue.slice(start, start + 50);
+        const persistedQueueIndex = state.queueIndex >= 0 ? state.queueIndex - start : -1;
+        return {
+          autoplay: state.autoplay,
+          nowPlayingOpen: state.nowPlayingOpen,
+          currentTrack: state.currentTrack,
+          queue: persistedQueue,
+          queueIndex: persistedQueueIndex,
+          queueContext: state.queueContext,
+          shuffle: state.shuffle,
+          repeat: state.repeat,
+          likedTracks: state.likedTracks,
+          recentlyPlayed: state.recentlyPlayed,
+          recentCollections: state.recentCollections,
+          playlists: state.playlists,
+          recentSearches: state.recentSearches,
+          palette: state.palette,
+          theme: state.theme,
+          reduceGlass: state.reduceGlass,
+          fullscreenBgMode: state.fullscreenBgMode,
+          audioQuality: state.audioQuality,
+          spicyLyricsKey: state.spicyLyricsKey,
+          volume: state.volume,
+        };
+      },
     },
   ),
 );

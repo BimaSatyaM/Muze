@@ -35,6 +35,13 @@ export interface SearchResults {
   albums: AlbumSummary[];
 }
 
+export interface SearchSuggestions {
+  queries: string[];
+  tracks: Track[];
+  artists: ArtistSummary[];
+  albums: AlbumSummary[];
+}
+
 export interface AlbumDetail extends AlbumSummary {
   subtitle?: string;
   tracks: Track[];
@@ -47,6 +54,13 @@ export interface ArtistDetail {
   description?: string;
   thumbnailUrl: string;
   topTracks: Track[];
+  albums: AlbumSummary[];
+}
+
+export interface SearchSuggestions {
+  queries: string[];
+  tracks: Track[];
+  artists: ArtistSummary[];
   albums: AlbumSummary[];
 }
 
@@ -64,6 +78,40 @@ export interface TrackDetails {
   releaseDate?: string;
   label?: string;
   credits: TrackCredit[];
+}
+
+export interface VideoCandidate {
+  id: string;
+  title: string;
+  authors?: Array<{ name?: string; id?: string }>;
+  durationSec?: number;
+}
+
+export interface TrackMusicVideo {
+  videoId: string;
+  title: string;
+  durationSec?: number;
+}
+
+export interface RemotePlaylistSummary {
+  id: string;
+  title: string;
+  subtitle?: string;
+  thumbnailUrl: string;
+}
+
+export interface RemotePlaylistDetail extends RemotePlaylistSummary {
+  secondSubtitle?: string;
+  tracks: Track[];
+}
+
+export interface HomeFeedData {
+  hitsTitle: string;
+  hitsPlaylists: RemotePlaylistSummary[];
+  globalHitsPlaylists: RemotePlaylistSummary[];
+  communityPlaylists: RemotePlaylistSummary[];
+  trendingTracks: Track[];
+  quickPicks: Track[];
 }
 
 export interface Playlist {
@@ -219,4 +267,198 @@ export function parseYouTubeTrackCredits(
     ...(label ? { label } : {}),
     credits: Array.from(byPerson.values()),
   };
+}
+
+function normalizeMatchText(input: string): string {
+  return input
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function extractBaseSongTitle(title: string): string {
+  return title
+    .replace(/\s*[\(\[][^)\]]*[\)\]]/g, " ")
+    .replace(
+      /\s+-\s+(?:remaster(?:ed)?|live|acoustic|radio edit|single|album|mono|stereo|deluxe|version|explicit|clean|bonus|from\s+).*$/i,
+      "",
+    )
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const DISQUALIFIED_VIDEO_RE =
+  /\b(lyrics?|lirik|karaoke|instrumental|slowed|reverb|sped up|nightcore|cover|reaction|tutorial|official audio|audio only|teaser|trailer|behind the scenes|making of|8d audio|1 hour|loop)\b/i;
+
+const OFFICIAL_MV_TITLE_RE = /\b(official\s+(music\s+)?video|official\s+mv|music\s+video)\b/i;
+const VISUALIZER_TITLE_RE = /\bvisualizer\b/i;
+const SOFT_PENALTY_TITLE_RE = /\b(live|acoustic|concert|session|performance|choreography|dance)\b/i;
+
+function authorMatchesTrack(
+  authors: Array<{ name?: string; id?: string }> | undefined,
+  artistList: string[],
+  artistId?: string,
+): boolean {
+  if (!authors || authors.length === 0) return false;
+  if (artistId && authors.some((a) => a.id && a.id === artistId)) return true;
+
+  for (const author of authors) {
+    const normAuthor = normalizeMatchText(author.name ?? "");
+    if (!normAuthor) continue;
+    for (const artistName of artistList) {
+      if (!artistName) continue;
+      if (normAuthor === artistName) return true;
+      if (artistName.length >= 3 && (normAuthor.includes(artistName) || artistName.includes(normAuthor))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function titleMatchesBaseSong(candidateTitle: string, baseTitle: string): boolean {
+  const normBase = normalizeMatchText(baseTitle);
+  const normCandidate = normalizeMatchText(extractBaseSongTitle(candidateTitle) || candidateTitle);
+  if (!normBase || !normCandidate) return false;
+  if (normCandidate.includes(normBase)) return true;
+
+  const baseWords = normBase.split(" ").filter(Boolean);
+  const candidateWords = new Set(normCandidate.split(" ").filter(Boolean));
+  if (baseWords.length === 1) {
+    return candidateWords.has(baseWords[0]);
+  }
+  const matched = baseWords.filter((word) => candidateWords.has(word)).length;
+  return matched / baseWords.length >= 0.75;
+}
+
+export function pickOfficialMusicVideo(
+  candidates: VideoCandidate[],
+  track: { title: string; artist: string; artistId?: string; durationSec?: number; excludeVideoId?: string },
+): TrackMusicVideo | null {
+  const baseTitle = extractBaseSongTitle(track.title) || track.title;
+  const artistList = track.artist
+    .split(/\s*(?:,|&|\/|\bx\b|\bfeat\.?|\bft\.?|\bfeaturing\b)\s*/i)
+    .map((part) => normalizeMatchText(part))
+    .filter(Boolean);
+
+  let best: { candidate: VideoCandidate; score: number } | null = null;
+
+  for (const candidate of candidates) {
+    if (!candidate.id || !candidate.title) continue;
+    if (track.excludeVideoId && candidate.id === track.excludeVideoId) continue;
+    if (candidate.durationSec !== undefined && candidate.durationSec > 0) {
+      if (candidate.durationSec < 60 || candidate.durationSec > 600) continue;
+    }
+    if (DISQUALIFIED_VIDEO_RE.test(candidate.title)) continue;
+    if (!authorMatchesTrack(candidate.authors, artistList, track.artistId)) continue;
+    if (!titleMatchesBaseSong(candidate.title, baseTitle)) continue;
+
+    let score = 0;
+    if (OFFICIAL_MV_TITLE_RE.test(candidate.title)) score += 40;
+    if (VISUALIZER_TITLE_RE.test(candidate.title)) score += 20;
+    if (track.artistId && candidate.authors?.some((a) => a.id === track.artistId)) score += 25;
+    if (track.durationSec && track.durationSec > 0 && candidate.durationSec && candidate.durationSec > 0) {
+      const diff = Math.abs(candidate.durationSec - track.durationSec);
+      if (diff <= 90) score += 15;
+      else if (diff > 180) score -= 20;
+    }
+    if (SOFT_PENALTY_TITLE_RE.test(candidate.title)) score -= 15;
+
+    if (!best || score > best.score) {
+      best = { candidate, score };
+    }
+  }
+
+  if (!best) return null;
+  return {
+    videoId: best.candidate.id,
+    title: best.candidate.title,
+    ...(best.candidate.durationSec ? { durationSec: best.candidate.durationSec } : {}),
+  };
+}
+
+export function interleaveRecommendations(
+  lists: Track[][],
+  excludeIds: Iterable<string>,
+  limit = 16,
+): Track[] {
+  const excluded = new Set<string>(excludeIds);
+  const seen = new Set<string>();
+  const result: Track[] = [];
+  let maxLen = 0;
+
+  for (const list of lists) {
+    if (list.length > maxLen) maxLen = list.length;
+  }
+
+  for (let i = 0; i < maxLen && result.length < limit; i++) {
+    for (const list of lists) {
+      const track = list[i];
+      if (!track) continue;
+      if (excluded.has(track.sourceId) || excluded.has(track.id)) continue;
+      if (seen.has(track.sourceId) || seen.has(track.id)) continue;
+      seen.add(track.sourceId);
+      seen.add(track.id);
+      result.push(track);
+      if (result.length >= limit) break;
+    }
+  }
+
+  return result;
+}
+
+export type AudioQuality = "low" | "normal" | "high" | "hifi";
+
+export const AUDIO_QUALITIES: readonly AudioQuality[] = ["low", "normal", "high", "hifi"];
+
+export function normalizeAudioQuality(value: unknown): AudioQuality {
+  if (typeof value === "string" && (AUDIO_QUALITIES as readonly string[]).includes(value)) {
+    return value as AudioQuality;
+  }
+  return "hifi";
+}
+
+export interface AudioFormatCandidate {
+  bitrate?: number;
+  mimeType?: string;
+}
+
+export function selectAudioFormatByQuality<T extends AudioFormatCandidate>(
+  formats: readonly T[],
+  quality: AudioQuality,
+): T | null {
+  if (formats.length === 0) return null;
+  const sorted = [...formats].sort((a, b) => (a.bitrate ?? 0) - (b.bitrate ?? 0));
+
+  if (quality === "low") {
+    return sorted[0] ?? null;
+  }
+  if (quality === "hifi") {
+    return sorted[sorted.length - 1] ?? null;
+  }
+  if (quality === "normal") {
+    const target = 96_000;
+    let best = sorted[0]!;
+    let bestDiff = Math.abs((best.bitrate ?? 0) - target);
+    for (let i = 1; i < sorted.length; i++) {
+      const candidate = sorted[i]!;
+      const diff = Math.abs((candidate.bitrate ?? 0) - target);
+      if (diff < bestDiff) {
+        best = candidate;
+        bestDiff = diff;
+      }
+    }
+    return best;
+  }
+
+  let bestHigh: T | null = null;
+  for (const candidate of sorted) {
+    if ((candidate.bitrate ?? 0) <= 192_000) {
+      bestHigh = candidate;
+    }
+  }
+  return bestHigh ?? sorted[sorted.length - 1] ?? null;
 }

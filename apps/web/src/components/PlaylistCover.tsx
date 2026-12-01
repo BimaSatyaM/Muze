@@ -15,23 +15,32 @@ export function PlaylistCover({ tracks, coverUrl, sizeClass, radiusClass = "roun
         src={coverUrl}
         alt=""
         loading="lazy"
+        decoding="async"
         onError={handleCoverError}
         className={`muze-cover-edge ${sizeClass} shrink-0 object-cover ${radiusClass}`}
       />
     );
   }
 
-  const uniqueCovers = Array.from(new Set(tracks.map((t) => t.thumbnailUrl))).slice(0, 4);
+  const validCovers = tracks.map((t) => t.thumbnailUrl).filter(Boolean);
+  const uniqueCovers = Array.from(new Set(validCovers));
+  const gridCovers =
+    uniqueCovers.length >= 4
+      ? uniqueCovers.slice(0, 4)
+      : validCovers.length >= 4
+        ? validCovers.slice(0, 4)
+        : [];
 
-  if (uniqueCovers.length >= 4) {
+  if (gridCovers.length === 4) {
     return (
       <div className={`muze-cover-edge grid ${sizeClass} shrink-0 grid-cols-2 grid-rows-2 overflow-hidden ${radiusClass}`}>
-        {uniqueCovers.map((url, idx) => (
+        {gridCovers.map((url, idx) => (
           <img
             key={`${url}-${idx}`}
             src={url}
             alt=""
             loading="lazy"
+            decoding="async"
             onError={handleCoverError}
             className="h-full w-full object-cover"
           />
@@ -40,12 +49,13 @@ export function PlaylistCover({ tracks, coverUrl, sizeClass, radiusClass = "roun
     );
   }
 
-  if (uniqueCovers.length > 0) {
+  if (validCovers.length > 0) {
     return (
       <img
-        src={uniqueCovers[0]}
+        src={validCovers[0]}
         alt=""
         loading="lazy"
+        decoding="async"
         onError={handleCoverError}
         className={`muze-cover-edge ${sizeClass} shrink-0 object-cover ${radiusClass}`}
       />

@@ -94,7 +94,7 @@ async function fetchFromSpicyLyrics(q: LyricsQuery, apiKey?: string): Promise<Ly
   try {
     const res = await fetch(`https://api.spicylyrics.org/v1/lyrics/${encodeURIComponent(trackId)}`, {
       headers: { Authorization: `Bearer ${key}` },
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(4000),
     });
     if (!res.ok) return null;
     const payload = (await res.json()) as unknown;
@@ -111,7 +111,7 @@ async function queryBetterLyrics(q: LyricsQuery): Promise<LyricsData | null> {
   }
   try {
     const res = await fetch(`https://lyrics-api.boidu.dev/getLyrics?${params}`, {
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(4000),
     });
     if (!res.ok) return null;
     const data = (await res.json()) as { ttml?: string };
@@ -151,7 +151,7 @@ async function queryLrclib(q: LyricsQuery): Promise<LyricsData | null> {
   try {
     const res = await fetch(`https://lrclib.net/api/get?${params}`, {
       headers: { "User-Agent": "Muze/0.1.0 (https://github.com/BimaSatyaM/Muze)" },
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(4000),
     });
     if (!res.ok) return null;
     const data = (await res.json()) as { syncedLyrics?: string; plainLyrics?: string };
@@ -189,13 +189,15 @@ async function fetchFromLrclib(q: LyricsQuery): Promise<LyricsData | null> {
 }
 
 export async function fetchLyrics(q: LyricsQuery, spicyKey?: string): Promise<LyricsData | null> {
-  const spicy = await fetchFromSpicyLyrics(q, spicyKey);
+  const hasSpicyKey = Boolean(spicyKey?.trim() || process.env.SPICY_LYRICS_KEY?.trim());
+  const [spicy, better, lrc] = await Promise.all([
+    hasSpicyKey ? fetchFromSpicyLyrics(q, spicyKey) : Promise.resolve(null),
+    fetchFromBetterLyrics(q),
+    fetchFromLrclib(q),
+  ]);
+
   if (spicy) return spicy;
-
-  const better = await fetchFromBetterLyrics(q);
   if (better) return better;
-
-  const lrc = await fetchFromLrclib(q);
   if (lrc) return lrc;
 
   if (q.videoId) {

@@ -1,14 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router";
-import { PlayIcon, ShuffleIcon } from "../components/Icons.tsx";
+import { PauseIcon, PlayIcon, ShuffleIcon } from "../components/Icons.tsx";
+import { DetailPageSkeleton } from "../components/Skeletons.tsx";
 import { TrackRow } from "../components/TrackRow.tsx";
 import { getArtist } from "../lib/api.ts";
 import { handleCoverError } from "../lib/cover.ts";
-import { usePlayerStore } from "../store/player.ts";
+import { usePlayerStore, type QueueContext } from "../store/player.ts";
 
 export function ArtistPage() {
   const { id } = useParams<{ id: string }>();
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const queueContext = usePlayerStore((s) => s.queueContext);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
   const playQueue = usePlayerStore((s) => s.playQueue);
+  const togglePlay = usePlayerStore((s) => s.togglePlay);
 
   const { data: artist, isLoading, error } = useQuery({
     queryKey: ["artist", id],
@@ -18,11 +23,7 @@ export function ArtistPage() {
   });
 
   if (isLoading) {
-    return (
-      <div className="muze-right-pad px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
-        <p className="text-sm text-[var(--text-secondary)]">Loading artist...</p>
-      </div>
-    );
+    return <DetailPageSkeleton shape="circle" showAlbums label="Loading artist..." />;
   }
 
   if (error || !artist) {
@@ -37,6 +38,16 @@ export function ArtistPage() {
       </div>
     );
   }
+
+  const artistContext: QueueContext = {
+    name: artist.name,
+    kind: "artist",
+    artistId: artist.id,
+    ...(artist.thumbnailUrl ? { thumbnailUrl: artist.thumbnailUrl } : {}),
+    to: `/artist/${encodeURIComponent(artist.id)}`,
+  };
+
+  const isArtistActive = Boolean(currentTrack && queueContext?.artistId === artist.id);
 
   return (
     <div className="muze-right-pad flex flex-col gap-9 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
@@ -75,15 +86,23 @@ export function ArtistPage() {
             <div className="flex items-center gap-4 pt-2">
               <button
                 type="button"
-                onClick={() => playQueue(artist.topTracks)}
+                onClick={() =>
+                  isArtistActive
+                    ? togglePlay()
+                    : playQueue(artist.topTracks, { context: artistContext })
+                }
                 className="muze-btn-primary inline-flex items-center gap-2 rounded-full px-5 py-2 text-sm font-semibold"
               >
-                <PlayIcon className="h-4 w-4" />
-                <span>Play top songs</span>
+                {isArtistActive && isPlaying ? (
+                  <PauseIcon className="h-4 w-4" />
+                ) : (
+                  <PlayIcon className="h-4 w-4" />
+                )}
+                <span>{isArtistActive ? (isPlaying ? "Pause" : "Resume") : "Play top songs"}</span>
               </button>
               <button
                 type="button"
-                onClick={() => playQueue(artist.topTracks, { shuffle: true })}
+                onClick={() => playQueue(artist.topTracks, { shuffle: true, context: artistContext })}
                 className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
                 <ShuffleIcon className="h-4 w-4" />
@@ -104,7 +123,13 @@ export function ArtistPage() {
           </div>
           <div className="flex flex-col gap-0.5">
             {artist.topTracks.map((track, idx) => (
-              <TrackRow key={`${track.id}-${idx}`} track={track} index={idx} queue={artist.topTracks} />
+              <TrackRow
+                key={`${track.id}-${idx}`}
+                track={track}
+                index={idx}
+                queue={artist.topTracks}
+                context={artistContext}
+              />
             ))}
           </div>
         </section>

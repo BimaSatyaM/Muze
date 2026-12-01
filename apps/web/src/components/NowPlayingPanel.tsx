@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import { findActiveLineIndex, formatTime } from "@muze/core";
+import { AddToPlaylistButton } from "./AddToPlaylistButton.tsx";
 import {
   ChevronDownIcon,
   ChevronUpIcon,
@@ -9,8 +10,9 @@ import {
   EqualizerIcon,
   HeartIcon,
 } from "./Icons.tsx";
+import { LyricsSkeleton } from "./Skeletons.tsx";
 import { SyncedLineWords } from "./SyncedLineWords.tsx";
-import { getTrackDetails } from "../lib/api.ts";
+import { getTrackDetails, prepareTrack } from "../lib/api.ts";
 import { audioEngine } from "../lib/audio.ts";
 import { handleCoverError } from "../lib/cover.ts";
 import { PROVIDER_LABELS, useTrackLyrics } from "../lib/useLyrics.ts";
@@ -28,7 +30,9 @@ export function NowPlayingPanel() {
   const queue = usePlayerStore((s) => s.queue);
   const queueIndex = usePlayerStore((s) => s.queueIndex);
   const queueContext = usePlayerStore((s) => s.queueContext);
-  const likedTracks = usePlayerStore((s) => s.likedTracks);
+  const isLiked = usePlayerStore((s) =>
+    s.currentTrack ? s.likedTracks.some((t) => t.id === s.currentTrack?.id) : false,
+  );
   const playlists = usePlayerStore((s) => s.playlists);
 
   const setNowPlayingOpen = usePlayerStore((s) => s.setNowPlayingOpen);
@@ -37,16 +41,15 @@ export function NowPlayingPanel() {
   const removeFromQueue = usePlayerStore((s) => s.removeFromQueue);
   const moveQueueItem = usePlayerStore((s) => s.moveQueueItem);
   const clearUpcomingQueue = usePlayerStore((s) => s.clearUpcomingQueue);
-  const addTrackToPlaylist = usePlayerStore((s) => s.addTrackToPlaylist);
   const setFullscreenLyricsOpen = usePlayerStore((s) => s.setFullscreenLyricsOpen);
 
-  const [showPlaylistPicker, setShowPlaylistPicker] = useState(false);
   const [bioExpanded, setBioExpanded] = useState(false);
   const [creditsExpanded, setCreditsExpanded] = useState(false);
+  const [showAllQueue, setShowAllQueue] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
 
   const { data: lyrics, isLoading: lyricsLoading } = useTrackLyrics(currentTrack);
-  const { data: trackDetails } = useQuery({
+  const { data: trackDetails, isLoading: detailsLoading } = useQuery({
     queryKey: ["track-details", currentTrack?.sourceId, currentTrack?.artist],
     queryFn: () => getTrackDetails(currentTrack!),
     enabled: Boolean(currentTrack),
@@ -54,9 +57,9 @@ export function NowPlayingPanel() {
   });
 
   useEffect(() => {
-    setShowPlaylistPicker(false);
     setBioExpanded(false);
     setCreditsExpanded(false);
+    setShowAllQueue(false);
   }, [currentTrack?.id]);
 
   useEffect(() => {
@@ -70,9 +73,9 @@ export function NowPlayingPanel() {
     });
   }, [lyrics]);
 
-  const isLiked = currentTrack ? likedTracks.some((t) => t.id === currentTrack.id) : false;
   const startIndex = queueIndex >= 0 ? queueIndex : 0;
   const visibleQueue = queue.slice(startIndex);
+  const renderedQueue = showAllQueue ? visibleQueue : visibleQueue.slice(0, 25);
   const hasUpcoming = queueIndex >= 0 && queue.length > queueIndex + 1;
   const previewStart = activeIndex > 1 ? activeIndex - 1 : 0;
   const previewLines = lyrics ? lyrics.lines.slice(previewStart, previewStart + 5) : [];
@@ -91,11 +94,32 @@ export function NowPlayingPanel() {
     : (queueContext?.name ?? currentTrack?.album) || "Now playing";
   const headerTo = activePlaylist
     ? `/library?playlist=${encodeURIComponent(activePlaylist.id)}`
-    : queueContext?.name
-      ? "/library?tab=liked"
-      : currentTrack?.album && currentTrack?.albumId
-        ? `/album/${encodeURIComponent(currentTrack.albumId)}`
-        : undefined;
+    : queueContext?.to
+      ? queueContext.to
+      : queueContext?.remotePlaylistId
+        ? `/playlist/${encodeURIComponent(queueContext.remotePlaylistId)}`
+        : queueContext?.albumId
+          ? `/album/${encodeURIComponent(queueContext.albumId)}`
+          : queueContext?.kind === "liked"
+            ? "/library?tab=liked"
+            : !queueContext && currentTrack?.album && currentTrack?.albumId
+              ? `/album/${encodeURIComponent(currentTrack.albumId)}`
+              : undefined;
+
+  const contextLabel =
+    activePlaylist || queueContext?.kind === "playlist" || queueContext?.kind === "remote-playlist"
+      ? "Playing playlist"
+      : queueContext?.kind === "album"
+        ? "Playing album"
+        : queueContext?.kind === "artist"
+          ? "Playing artist"
+          : queueContext?.kind === "mix"
+            ? "Playing mix"
+            : queueContext?.kind === "liked"
+              ? "Playing liked songs"
+              : !queueContext && currentTrack?.album
+                ? "Album"
+                : undefined;
 
   return (
     <aside
@@ -118,18 +142,30 @@ export function NowPlayingPanel() {
       )}
 
       <header className="relative z-10 flex shrink-0 items-center justify-between gap-3 px-5 pt-4 pb-1">
-        {headerTo ? (
-          <Link
-            to={headerTo}
-            className="truncate text-xs font-semibold text-[var(--text-primary)] hover:underline"
-          >
-            {headerTitle}
-          </Link>
-        ) : (
-          <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
-            {headerTitle}
-          </span>
-        )}
+        <div className="min-w-0 flex-1">
+          {contextLabel && (
+            <div className="truncate text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+              {contextLabel}
+            </div>
+          )}
+          {headerTo ? (
+            <Link
+              to={headerTo}
+              className="block truncate text-xs font-semibold text-[var(--text-primary)] hover:underline"
+            >
+              {headerTitle}
+            </Link>
+          ) : (
+            <span className="block truncate text-xs font-semibold text-[var(--text-primary)]">
+              {headerTitle}
+            </span>
+          )}
+          {queueContext?.subtitle && (
+            <div className="truncate text-[11px] text-[var(--text-secondary)]">
+              {queueContext.subtitle}
+            </div>
+          )}
+        </div>
         <button
           type="button"
           onClick={() => setNowPlayingOpen(false)}
@@ -183,77 +219,40 @@ export function NowPlayingPanel() {
                       currentTrack.artist
                     )}
                   </div>
-                  <div className="mt-0.5 truncate text-xs tabular-nums text-[var(--text-secondary)]">
-                    {currentTrack.album && currentTrack.albumId ? (
-                      <>
+                  {(currentTrack.album || currentTrack.durationSec > 0) && (
+                    <div className="mt-0.5 truncate text-xs tabular-nums text-[var(--text-secondary)]">
+                      {currentTrack.album && currentTrack.albumId ? (
                         <Link
                           to={`/album/${encodeURIComponent(currentTrack.albumId)}`}
                           className="hover:text-[var(--text-primary)] hover:underline"
                         >
                           {currentTrack.album}
                         </Link>
-                        {" · "}
-                      </>
-                    ) : currentTrack.album ? (
-                      `${currentTrack.album} · `
-                    ) : (
-                      ""
-                    )}
-                    {formatTime(currentTrack.durationSec)}
-                  </div>
+                      ) : (
+                        currentTrack.album
+                      )}
+                      {currentTrack.album && currentTrack.durationSec > 0 ? " · " : ""}
+                      {currentTrack.durationSec > 0 ? formatTime(currentTrack.durationSec) : ""}
+                    </div>
+                  )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => toggleLike(currentTrack)}
-                  aria-label={isLiked ? "Remove from liked songs" : "Add to liked songs"}
-                  className={`mt-0.5 shrink-0 p-1.5 transition-colors ${
-                    isLiked
-                      ? "text-[var(--primary)]"
-                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  <HeartIcon className="h-5 w-5" filled={isLiked} />
-                </button>
-              </div>
-
-              {playlists.length > 0 && (
-                <div className="flex flex-wrap items-center gap-4 text-xs font-semibold">
+                <div className="mt-0.5 flex shrink-0 items-center gap-0.5">
                   <button
                     type="button"
-                    onClick={() => setShowPlaylistPicker((v) => !v)}
-                    className="text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+                    onClick={() => toggleLike(currentTrack)}
+                    aria-label={isLiked ? "Remove from liked songs" : "Add to liked songs"}
+                    className={`shrink-0 p-1.5 transition-colors ${
+                      isLiked
+                        ? "text-[var(--primary)]"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
                   >
-                    + Playlist
+                    <HeartIcon className="h-5 w-5" filled={isLiked} />
                   </button>
+                  <AddToPlaylistButton track={currentTrack} />
                 </div>
-              )}
-
-              {showPlaylistPicker && playlists.length > 0 && (
-                <div className="flex flex-wrap gap-3 text-xs font-semibold">
-                  {playlists.map((pl) => {
-                    const already = pl.tracks.some((t) => t.id === currentTrack.id);
-                    return (
-                      <button
-                        key={pl.id}
-                        type="button"
-                        disabled={already}
-                        onClick={() => {
-                          addTrackToPlaylist(pl.id, currentTrack);
-                          setShowPlaylistPicker(false);
-                        }}
-                        className={
-                          already
-                            ? "text-[var(--primary)]"
-                            : "text-[var(--text-secondary)] hover:text-[var(--primary)]"
-                        }
-                      >
-                        {already ? `${pl.name} (Added)` : `+ ${pl.name}`}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+              </div>
             </section>
 
             <section className="muze-cover-edge relative shrink-0 overflow-hidden rounded-xl bg-[var(--raise)] p-4">
@@ -283,9 +282,7 @@ export function NowPlayingPanel() {
                   </button>
                 </div>
 
-                {lyricsLoading && (
-                  <p className="text-[13px] text-[var(--text-secondary)]">Loading lyrics...</p>
-                )}
+                {lyricsLoading && <LyricsSkeleton variant="compact" />}
 
                 {!lyricsLoading && !lyrics && (
                   <p className="text-[13px] text-[var(--text-secondary)]">
@@ -372,6 +369,13 @@ export function NowPlayingPanel() {
                     trackDetails?.artistName || currentTrack.artist
                   )}
                 </div>
+                {detailsLoading && !trackDetails && (
+                  <div aria-hidden="true" className="flex flex-col gap-1.5 pt-1">
+                    <div className="h-3 w-32 rounded muze-skeleton-soft" />
+                    <div className="h-3 w-full rounded muze-skeleton-soft" />
+                    <div className="h-3 w-4/5 rounded muze-skeleton-soft" />
+                  </div>
+                )}
                 {trackDetails?.monthlyAudience && (
                   <div className="text-xs font-medium tabular-nums text-[var(--text-secondary)]">
                     {trackDetails.monthlyAudience}
@@ -458,7 +462,7 @@ export function NowPlayingPanel() {
               </div>
 
               <div className="flex flex-col gap-0.5">
-                {visibleQueue.map((track, offset) => {
+                {renderedQueue.map((track, offset) => {
                   const absIndex = startIndex + offset;
                   const isRowCurrent = absIndex === queueIndex;
                   const canMoveUp = absIndex > startIndex + 1;
@@ -467,6 +471,7 @@ export function NowPlayingPanel() {
                   return (
                     <div
                       key={`${track.id}-${absIndex}`}
+                      onMouseEnter={() => prepareTrack(track.sourceId)}
                       className={`group flex items-center gap-2.5 rounded-lg px-2 py-1.5 transition-colors ${
                         isRowCurrent ? "bg-[var(--bg-card-hover)]" : "hover:bg-[var(--bg-card-hover)]"
                       }`}
@@ -482,6 +487,7 @@ export function NowPlayingPanel() {
                           width={36}
                           height={36}
                           loading="lazy"
+                          decoding="async"
                           onError={handleCoverError}
                           className="muze-cover-edge h-9 w-9 shrink-0 rounded object-cover"
                         />
@@ -537,6 +543,15 @@ export function NowPlayingPanel() {
                   );
                 })}
               </div>
+              {visibleQueue.length > 25 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllQueue((v) => !v)}
+                  className="self-start text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+                >
+                  {showAllQueue ? "Show less" : `Show all (${visibleQueue.length})`}
+                </button>
+              )}
             </section>
           </>
         )}

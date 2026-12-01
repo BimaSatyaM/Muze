@@ -1,7 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { findActiveLineIndex, findActiveWordIndex, parseLrc, parseSpicyLyrics, parseTtml } from "./lyrics.ts";
-import { formatTime, parseYouTubeTrackCredits, upgradeThumbnailUrl } from "./types.ts";
+import {
+  formatTime,
+  interleaveRecommendations,
+  normalizeAudioQuality,
+  parseYouTubeTrackCredits,
+  pickOfficialMusicVideo,
+  selectAudioFormatByQuality,
+  upgradeThumbnailUrl,
+  type Track,
+} from "./types.ts";
 
 test("parseLrc parses centiseconds and repeated timestamps", () => {
   const input = "[00:12.50]First line\n[00:05.00][01:02.100]Chorus";
@@ -180,4 +189,147 @@ test("parseYouTubeTrackCredits parses release date, label, and merged credits", 
     { name: "Ethan Gruska", roles: ["Producer", "Recording Engineer"] },
     { name: "Trevor Taylor", roles: ["Mixing Engineer"] },
   ]);
+});
+
+test("pickOfficialMusicVideo selects official artist MV and rejects fan lyrics or audio", () => {
+  const mv = pickOfficialMusicVideo(
+    [
+      {
+        id: "fan123",
+        title: "Blinding Lights (Lyrics)",
+        authors: [{ name: "7clouds", id: "UCfan" }],
+        durationSec: 201,
+      },
+      {
+        id: "dance123",
+        title: "The Weeknd - Blinding Lights / Choreography",
+        authors: [{ name: "The Weeknd", id: "UCweeknd" }],
+        durationSec: 259,
+      },
+      {
+        id: "4NRXx6U8ABQ",
+        title: "Blinding Lights (Official Video)",
+        authors: [{ name: "The Weeknd", id: "UCweeknd" }],
+        durationSec: 263,
+      },
+    ],
+    { title: "Blinding Lights", artist: "The Weeknd", artistId: "UCweeknd", durationSec: 200 },
+  );
+  assert.equal(mv?.videoId, "4NRXx6U8ABQ");
+
+  const none = pickOfficialMusicVideo(
+    [
+      {
+        id: "lyr1",
+        title: "NIKI - lowkey (Lyrics)",
+        authors: [{ name: "Dan Music", id: "UCdan" }],
+        durationSec: 171,
+      },
+      {
+        id: "aud1",
+        title: "NIKI - lowkey (Official Audio)",
+        authors: [{ name: "NIKI", id: "UCniki" }],
+        durationSec: 172,
+      },
+      {
+        id: "lrc1",
+        title: "lowkey (Official Lyric Video)",
+        authors: [{ name: "NIKI", id: "UCniki" }],
+        durationSec: 172,
+      },
+    ],
+    { title: "lowkey", artist: "NIKI", artistId: "UCniki", durationSec: 171 },
+  );
+  assert.equal(none, null);
+
+  const selfExcluded = pickOfficialMusicVideo(
+    [
+      {
+        id: "euCqAq6BRa4",
+        title: "Let Me Love You (feat. Justin Bieber)",
+        authors: [{ name: "DJ Snake" }],
+        durationSec: 206,
+      },
+    ],
+    {
+      title: "Let Me Love You (feat. Justin Bieber)",
+      artist: "DJ Snake",
+      durationSec: 205,
+      excludeVideoId: "euCqAq6BRa4",
+    },
+  );
+  assert.equal(selfExcluded, null);
+
+  const visualizer = pickOfficialMusicVideo(
+    [
+      {
+        id: "mxyucLe9YE4",
+        title: "lowkey (Visualizer)",
+        authors: [{ name: "NIKI" }],
+        durationSec: 172,
+      },
+    ],
+    { title: "lowkey", artist: "NIKI", durationSec: 171, excludeVideoId: "HaZRGYd9mh4" },
+  );
+  assert.equal(visualizer?.videoId, "mxyucLe9YE4");
+});
+
+test("interleaveRecommendations round-robins lists, deduplicates, and excludes seeds", () => {
+  const mk = (id: string): Track => ({
+    id: `ytmusic:${id}`,
+    sourceType: "ytmusic",
+    sourceId: id,
+    title: `Song ${id}`,
+    artist: "Artist",
+    durationSec: 180,
+    thumbnailUrl: "",
+  });
+
+  const combined = interleaveRecommendations(
+    [
+      [mk("seed1"), mk("a1"), mk("shared"), mk("a2")],
+      [mk("b1"), mk("shared"), mk("b2"), mk("b3")],
+    ],
+    ["seed1"],
+    4,
+  );
+  assert.deepEqual(
+    combined.map((t) => t.sourceId),
+    ["b1", "a1", "shared", "b2"],
+  );
+});
+
+test("normalizeAudioQuality preserves valid tiers and defaults to hifi", () => {
+  assert.equal(normalizeAudioQuality("low"), "low");
+  assert.equal(normalizeAudioQuality("normal"), "normal");
+  assert.equal(normalizeAudioQuality("high"), "high");
+  assert.equal(normalizeAudioQuality("hifi"), "hifi");
+  assert.equal(normalizeAudioQuality("lossless"), "hifi");
+  assert.equal(normalizeAudioQuality(undefined), "hifi");
+  assert.equal(normalizeAudioQuality(123), "hifi");
+});
+
+test("selectAudioFormatByQuality picks appropriate bitrates across tiers", () => {
+  assert.equal(selectAudioFormatByQuality([], "hifi"), null);
+
+  const ytFormats = [
+    { itag: 249, bitrate: 50_258 },
+    { itag: 250, bitrate: 66_708 },
+    { itag: 140, bitrate: 129_509 },
+    { itag: 251, bitrate: 132_759 },
+  ];
+  assert.equal(selectAudioFormatByQuality(ytFormats, "low")?.itag, 249);
+  assert.equal(selectAudioFormatByQuality(ytFormats, "normal")?.itag, 250);
+  assert.equal(selectAudioFormatByQuality(ytFormats, "high")?.itag, 251);
+  assert.equal(selectAudioFormatByQuality(ytFormats, "hifi")?.itag, 251);
+
+  const hifiFormats = [
+    ...ytFormats,
+    { itag: 141, bitrate: 256_000 },
+    { itag: 999, bitrate: 1_411_000 },
+  ];
+  assert.equal(selectAudioFormatByQuality(hifiFormats, "low")?.itag, 249);
+  assert.equal(selectAudioFormatByQuality(hifiFormats, "normal")?.itag, 250);
+  assert.equal(selectAudioFormatByQuality(hifiFormats, "high")?.itag, 251);
+  assert.equal(selectAudioFormatByQuality(hifiFormats, "hifi")?.itag, 999);
 });

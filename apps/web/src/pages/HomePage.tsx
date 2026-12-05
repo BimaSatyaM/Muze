@@ -566,30 +566,33 @@ export function HomePage() {
     <div className="relative flex flex-col pb-36">
       <div
         aria-hidden="true"
-        style={{ contain: "strict" }}
-        className="pointer-events-none absolute inset-x-0 top-0 h-[430px] overflow-hidden"
+        style={{
+          contain: "strict",
+          WebkitMaskImage: "var(--hero-art-mask)",
+          maskImage: "var(--hero-art-mask)",
+        }}
+        className="pointer-events-none absolute inset-x-0 top-0 h-[480px] overflow-hidden"
       >
         {heroArt ? (
           <img
             src={heroArt}
             alt=""
             onError={handleCoverError}
-            className="transform-gpu absolute inset-0 h-full w-full scale-125 object-cover opacity-55 blur-[56px] saturate-150"
+            style={{
+              opacity: "var(--hero-art-opacity)",
+              filter: "var(--hero-art-filter)",
+            }}
+            className="transform-gpu absolute inset-0 h-full w-full scale-125 object-cover"
           />
         ) : (
           <div
             className="absolute inset-0"
-            style={{
-              background: "linear-gradient(135deg, #1b3a47 0%, #17303c 48%, #0f222b 100%)",
-            }}
+            style={{ background: "var(--hero-fallback-bg)" }}
           />
         )}
         <div
           className="absolute inset-0"
-          style={{
-            background:
-              "linear-gradient(180deg, rgba(16,14,12,0.52) 0%, rgba(16,14,12,0.44) 48%, color-mix(in srgb, var(--bg-main) 80%, transparent) 78%, var(--bg-main) 100%)",
-          }}
+          style={{ background: "var(--hero-scrim)" }}
         />
       </div>
 
@@ -613,17 +616,17 @@ export function HomePage() {
         </div>
       </div>
 
-      <section className="muze-right-pad relative z-10 px-6 pt-6 pb-12 text-[#f6ede4] md:pl-[268px] md:pr-10 md:pt-8 md:pb-14">
+      <section className="muze-right-pad relative z-10 px-6 pt-6 pb-12 text-[var(--hero-title)] md:pl-[268px] md:pr-10 md:pt-8 md:pb-14">
         <div className="relative flex flex-col justify-between gap-6 sm:flex-row sm:items-center">
           <div className="flex max-w-xl flex-col items-start gap-2.5">
-            <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#e7ddd2]">
+            <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--hero-eyebrow)]">
               {activeCollection
                 ? `${greeting} · ${activeCollection.kind === "album" ? "Playing album" : "Playing playlist"}`
                 : featured
                   ? `${greeting} · Jump back in`
                   : `${greeting} · Discover`}
             </span>
-            <h1 className="text-3xl font-bold tracking-[-0.03em] text-[#f6ede4] md:text-[38px] md:leading-[1.1]">
+            <h1 className="text-3xl font-bold tracking-[-0.03em] text-[var(--hero-title)] md:text-[38px] md:leading-[1.1]">
               {activeCollection ? (
                 activeCollection.to ? (
                   <Link to={activeCollection.to} className="hover:underline">
@@ -638,7 +641,7 @@ export function HomePage() {
                 "Listen without clutter"
               )}
             </h1>
-            <p className="text-sm text-[#ddd1c4]">
+            <p className="text-sm text-[var(--hero-subtitle)]">
               {activeCollection && currentTrack
                 ? `${activeCollection.subtitle ? `${activeCollection.subtitle} · ` : ""}Now playing: ${currentTrack.title} · ${currentTrack.artist}`
                 : heroTrack
@@ -659,7 +662,7 @@ export function HomePage() {
                   {activeCollection.to && (
                     <Link
                       to={activeCollection.to}
-                      className="text-sm font-semibold text-[#f6ede4]/85 transition-colors hover:text-[#f6ede4]"
+                      className="text-sm font-semibold text-[var(--hero-action)] transition-opacity hover:opacity-80"
                     >
                       {activeCollection.kind === "album" ? "Open album" : "Open playlist"}
                     </Link>
@@ -685,7 +688,7 @@ export function HomePage() {
                     type="button"
                     disabled={busyMixId === heroTrack.sourceId}
                     onClick={() => startRadioMix(heroTrack, `${heroTrack.title} Radio`)}
-                    className="text-sm font-semibold text-[#f6ede4]/85 transition-colors hover:text-[#f6ede4]"
+                    className="text-sm font-semibold text-[var(--hero-action)] transition-opacity hover:opacity-80"
                   >
                     {busyMixId === heroTrack.sourceId ? "Starting mix..." : "Start radio mix"}
                   </button>
@@ -785,9 +788,7 @@ export function HomePage() {
                         type="button"
                         onClick={() => (active ? togglePlay() : void playRecentCollection(item))}
                         aria-label={playingNow ? `Pause ${item.title}` : `Play ${item.title}`}
-                        className={`muze-btn-primary flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-opacity focus-visible:opacity-100 ${
-                          playingNow ? "opacity-100" : "opacity-0 group-hover:opacity-100"
-                        }`}
+                        className="muze-btn-primary flex h-9 w-9 shrink-0 items-center justify-center rounded-full opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
                       >
                         {playingNow ? <PauseIcon className="h-4 w-4" /> : <PlayIcon className="h-4 w-4" />}
                       </button>
@@ -825,11 +826,7 @@ export function HomePage() {
                       {track.artist}
                     </div>
                   </div>
-                  <span
-                    className={`muze-btn-primary flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-opacity ${
-                      playingNow ? "opacity-100" : "opacity-0 group-hover:opacity-100"
-                    }`}
-                  >
+                  <span className="muze-btn-primary flex h-9 w-9 shrink-0 items-center justify-center rounded-full opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
                     {playingNow ? <PauseIcon className="h-4 w-4" /> : <PlayIcon className="h-4 w-4" />}
                   </span>
                 </button>

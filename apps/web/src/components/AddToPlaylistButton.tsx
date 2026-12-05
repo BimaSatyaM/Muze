@@ -177,7 +177,7 @@ export function AddToPlaylistButton({ track, hoverReveal = false }: AddToPlaylis
               ...(pos.bottom !== undefined ? { bottom: `${pos.bottom}px` } : {}),
               width: `${POPOVER_WIDTH}px`,
             }}
-            className="fixed z-[70] flex flex-col gap-2.5 rounded-xl border border-[var(--glass-edge)] bg-[var(--glass-solid)] p-3 text-[var(--text-primary)] shadow-[var(--glass-shadow)]"
+            className="fixed z-[70] flex flex-col gap-2.5 rounded-xl border border-[var(--panel-edge)] bg-[var(--panel-solid)] p-3 text-[var(--text-primary)] shadow-[var(--glass-shadow)]"
           >
             <div className="min-w-0">
               <div className="text-xs font-bold text-[var(--text-primary)]">Add to playlist</div>

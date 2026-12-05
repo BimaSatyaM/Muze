@@ -283,10 +283,11 @@ export function PlayerDock() {
         <button
           type="button"
           onClick={handleOpenNowPlaying}
+          data-muze-now-playing-trigger="true"
           aria-label="Now Playing view"
           aria-pressed={nowPlayingOpen && !fullscreenLyricsOpen}
           title="Now Playing view"
-          className={`transition-colors ${
+          className={`transition-[color,transform] duration-150 active:scale-90 ${
             nowPlayingOpen && !fullscreenLyricsOpen
               ? "text-[var(--primary)]"
               : "hover:text-[var(--text-primary)]"

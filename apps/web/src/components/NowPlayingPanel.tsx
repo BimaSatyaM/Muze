@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import { findActiveLineIndex, formatTime } from "@muze/core";
@@ -9,6 +9,7 @@ import {
   CloseIcon,
   EqualizerIcon,
   HeartIcon,
+  NowPlayingIcon,
 } from "./Icons.tsx";
 import { LyricsSkeleton } from "./Skeletons.tsx";
 import { SyncedLineWords } from "./SyncedLineWords.tsx";
@@ -25,7 +26,65 @@ function compactDepthClass(distance: number): string {
   return "opacity-22 blur-[1.3px] scale-[0.975] hover:opacity-90 hover:blur-0";
 }
 
-export function NowPlayingPanel() {
+type GeniePhase = "idle" | "entering" | "exiting";
+
+export function NowPlayingPanel({ open }: { open: boolean }) {
+  const [mounted, setMounted] = useState(open);
+  const [phase, setPhase] = useState<GeniePhase>("idle");
+  const [prevOpen, setPrevOpen] = useState(open);
+
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    if (open) {
+      setMounted(true);
+      setPhase("entering");
+    } else if (mounted) {
+      setPhase("exiting");
+    }
+  }
+
+  useEffect(() => {
+    if (phase === "idle") return;
+    const timer = window.setTimeout(() => {
+      if (phase === "entering") {
+        setPhase("idle");
+      } else {
+        setMounted(false);
+        setPhase("idle");
+      }
+    }, 420);
+    return () => window.clearTimeout(timer);
+  }, [phase]);
+
+  if (!mounted) return null;
+
+  return (
+    <NowPlayingPanelContent
+      phase={phase}
+      onAnimationDone={(finished) => {
+        if (finished === "entering" && phase === "entering") {
+          setPhase("idle");
+        } else if (finished === "exiting" && phase === "exiting") {
+          setMounted(false);
+          setPhase("idle");
+        }
+      }}
+    />
+  );
+}
+
+function NowPlayingPanelContent({
+  phase,
+  onAnimationDone,
+}: {
+  phase: GeniePhase;
+  onAnimationDone: (finished: "entering" | "exiting") => void;
+}) {
+  const asideRef = useRef<HTMLElement | null>(null);
+  const contentWrapRef = useRef<HTMLDivElement | null>(null);
+  const iconOverlayRef = useRef<HTMLDivElement | null>(null);
+  const restingRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
+  const animsRef = useRef<Animation[]>([]);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const queue = usePlayerStore((s) => s.queue);
   const queueIndex = usePlayerStore((s) => s.queueIndex);
@@ -121,14 +180,197 @@ export function NowPlayingPanel() {
                 ? "Album"
                 : undefined;
 
+  useLayoutEffect(() => {
+    const aside = asideRef.current;
+    const contentWrap = contentWrapRef.current;
+    if (!aside || !contentWrap) return;
+
+    const hadActive = animsRef.current.length > 0;
+    const liveRect = hadActive ? aside.getBoundingClientRect() : null;
+    for (const anim of animsRef.current) {
+      anim.cancel();
+    }
+    animsRef.current = [];
+
+    if (phase === "idle") {
+      return;
+    }
+
+    const restingRect =
+      hadActive && restingRectRef.current
+        ? restingRectRef.current
+        : (() => {
+            const r = aside.getBoundingClientRect();
+            return { left: r.left, top: r.top, width: r.width, height: r.height };
+          })();
+    if (restingRect.width <= 0 || restingRect.height <= 0) return;
+    restingRectRef.current = restingRect;
+
+    if (usePlayerStore.getState().reduceGlass) {
+      const fadeAnim = aside.animate(
+        phase === "entering" ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 1 }, { opacity: 0 }],
+        { duration: 120, easing: "ease-out", fill: "both" },
+      );
+      animsRef.current = [fadeAnim];
+      fadeAnim.onfinish = () => onAnimationDone(phase);
+      return;
+    }
+
+    const triggerRect = document
+      .querySelector('[data-muze-now-playing-trigger="true"]')
+      ?.getBoundingClientRect();
+    const hasTrigger = Boolean(triggerRect && triggerRect.width > 0 && triggerRect.height > 0);
+    const buttonSize = 36;
+    const buttonLeft = hasTrigger
+      ? triggerRect!.left + triggerRect!.width / 2 - buttonSize / 2
+      : restingRect.left + restingRect.width / 2 - buttonSize / 2;
+    const buttonTop = hasTrigger
+      ? triggerRect!.top + triggerRect!.height / 2 - buttonSize / 2
+      : restingRect.top + restingRect.height + 18;
+
+    // Pure GPU FLIP: keep DOM layout fixed at restingRect and morph via compositor transform + opacity only
+    const btnTx = buttonLeft - restingRect.left;
+    const btnTy = buttonTop - restingRect.top;
+    const btnSx = buttonSize / restingRect.width;
+    const btnSy = buttonSize / restingRect.height;
+
+    const liveT = liveRect
+      ? {
+          tx: liveRect.left - restingRect.left,
+          ty: liveRect.top - restingRect.top,
+          sx: Math.max(0.02, liveRect.width / restingRect.width),
+          sy: Math.max(0.02, liveRect.height / restingRect.height),
+        }
+      : null;
+
+    const isEntering = phase === "entering";
+    const duration = isEntering ? 360 : 280;
+    const easing = isEntering ? "cubic-bezier(0.22, 1, 0.36, 1)" : "cubic-bezier(0.32, 0.72, 0, 1)";
+
+    const startEnter = liveT ?? { tx: btnTx, ty: btnTy, sx: btnSx, sy: btnSy };
+    const startExit = liveT ?? { tx: 0, ty: 0, sx: 1, sy: 1 };
+
+    const shellFrames: Keyframe[] = isEntering
+      ? [
+          {
+            transform: `translate3d(${startEnter.tx}px, ${startEnter.ty}px, 0) scale3d(${startEnter.sx}, ${startEnter.sy}, 1)`,
+            opacity: liveT ? 0.96 : 0.88,
+          },
+          {
+            transform: "translate3d(0px, 0px, 0) scale3d(1, 1, 1)",
+            opacity: 1,
+          },
+        ]
+      : [
+          {
+            transform: `translate3d(${startExit.tx}px, ${startExit.ty}px, 0) scale3d(${startExit.sx}, ${startExit.sy}, 1)`,
+            opacity: 1,
+            offset: 0,
+          },
+          {
+            opacity: 0.94,
+            offset: 0.82,
+          },
+          {
+            transform: `translate3d(${btnTx}px, ${btnTy}px, 0) scale3d(${btnSx}, ${btnSy}, 1)`,
+            opacity: 0,
+            offset: 1,
+          },
+        ];
+
+    const shellAnim = aside.animate(shellFrames, { duration, easing, fill: "both" });
+
+    const contentFrames: Keyframe[] = isEntering
+      ? [
+          { opacity: 0, offset: 0 },
+          { opacity: 1, offset: 0.5 },
+          { opacity: 1, offset: 1 },
+        ]
+      : [
+          { opacity: 1, offset: 0 },
+          { opacity: 0, offset: 0.5 },
+          { opacity: 0, offset: 1 },
+        ];
+    const contentAnim = contentWrap.animate(contentFrames, { duration, easing, fill: "both" });
+
+    const activeAnims: Animation[] = [shellAnim, contentAnim];
+    const iconOverlay = iconOverlayRef.current;
+    if (iconOverlay) {
+      if (isEntering) {
+        activeAnims.push(
+          iconOverlay.animate(
+            [
+              {
+                opacity: 1,
+                transform: `scale3d(${1 / startEnter.sx}, ${1 / startEnter.sy}, 1)`,
+              },
+              {
+                opacity: 0,
+                transform: `scale3d(${Math.max(1, 0.35 / startEnter.sx)}, ${Math.max(1, 0.35 / startEnter.sy)}, 1)`,
+              },
+            ],
+            { duration: 150, easing: "ease-out", fill: "both" },
+          ),
+        );
+      } else {
+        activeAnims.push(
+          iconOverlay.animate(
+            [
+              { opacity: 0, transform: "scale3d(1.4, 1.4, 1)", offset: 0 },
+              { opacity: 0, transform: "scale3d(2.2, 3.2, 1)", offset: 0.45 },
+              {
+                opacity: 1,
+                transform: `scale3d(${0.92 / btnSx}, ${0.92 / btnSy}, 1)`,
+                offset: 0.85,
+              },
+              {
+                opacity: 0,
+                transform: `scale3d(${1 / btnSx}, ${1 / btnSy}, 1)`,
+                offset: 1,
+              },
+            ],
+            { duration, easing, fill: "both" },
+          ),
+        );
+      }
+    }
+
+    animsRef.current = activeAnims;
+    shellAnim.onfinish = () => onAnimationDone(phase);
+  }, [phase]);
+
+  const motionClass =
+    phase === "entering"
+      ? "z-[60] muze-container-morph"
+      : phase === "exiting"
+        ? "z-[60] muze-container-morph pointer-events-none"
+        : "z-30";
+
   return (
     <aside
+      ref={asideRef}
       aria-label="Now playing"
-      className="muze-glass fixed inset-x-4 top-4 bottom-[116px] z-30 flex flex-col overflow-clip rounded-2xl lg:inset-x-auto lg:right-4 lg:bottom-[120px] lg:w-[324px]"
+      aria-hidden={phase === "exiting"}
+      className={`muze-panel-glass fixed inset-x-4 top-4 bottom-[116px] flex flex-col overflow-clip rounded-2xl lg:inset-x-auto lg:right-4 lg:bottom-[120px] lg:w-[324px] ${motionClass}`}
     >
+      {phase !== "idle" && (
+        <div
+          ref={iconOverlayRef}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center text-[var(--primary)]"
+        >
+          <NowPlayingIcon className="h-[19px] w-[19px]" />
+        </div>
+      )}
+      <div
+        ref={contentWrapRef}
+        style={phase !== "idle" ? { willChange: "opacity", contain: "layout paint style" } : undefined}
+        className="relative flex h-full w-full shrink-0 flex-col"
+      >
       {currentTrack && (
         <div
           aria-hidden="true"
+          style={{ contain: "strict" }}
           className="pointer-events-none absolute inset-0 overflow-hidden"
         >
           <img
@@ -136,7 +378,7 @@ export function NowPlayingPanel() {
             alt=""
             onError={handleCoverError}
             style={{ opacity: "var(--ambient-opacity)" }}
-            className="h-full w-full scale-125 object-cover blur-[64px] saturate-150"
+            className="transform-gpu h-full w-full scale-125 object-cover blur-[64px] saturate-150"
           />
         </div>
       )}
@@ -170,7 +412,7 @@ export function NowPlayingPanel() {
           type="button"
           onClick={() => setNowPlayingOpen(false)}
           aria-label="Close Now Playing"
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--raise)] hover:text-[var(--text-primary)]"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)]"
         >
           <CloseIcon className="h-3.5 w-3.5" />
         </button>
@@ -255,7 +497,7 @@ export function NowPlayingPanel() {
               </div>
             </section>
 
-            <section className="muze-cover-edge relative shrink-0 overflow-hidden rounded-xl bg-[var(--raise)] p-4">
+            <section className="muze-cover-edge relative shrink-0 overflow-hidden rounded-xl bg-[var(--panel-card)] p-4">
               <img
                 src={currentTrack.thumbnailUrl}
                 alt=""
@@ -339,7 +581,7 @@ export function NowPlayingPanel() {
               </div>
             </section>
 
-            <section className="muze-cover-edge shrink-0 overflow-hidden rounded-xl bg-[var(--raise)]">
+            <section className="muze-cover-edge shrink-0 overflow-hidden rounded-xl bg-[var(--panel-card)]">
               <div className="relative h-40 overflow-hidden bg-gradient-to-br from-[#1b2935] to-[#0f171e]">
                 <img
                   src={trackDetails?.artistThumbnailUrl || currentTrack.thumbnailUrl}
@@ -405,7 +647,7 @@ export function NowPlayingPanel() {
             </section>
 
             {visibleCredits.length > 0 && (
-              <section className="muze-cover-edge flex shrink-0 flex-col gap-3 rounded-xl bg-[var(--raise)] p-4">
+              <section className="muze-cover-edge flex shrink-0 flex-col gap-3 rounded-xl bg-[var(--panel-card)] p-4">
                 <div className="flex items-baseline justify-between gap-3">
                   <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
                     Credits
@@ -555,6 +797,7 @@ export function NowPlayingPanel() {
             </section>
           </>
         )}
+      </div>
       </div>
     </aside>
   );

@@ -14,6 +14,7 @@ import {
   getTrackDetails,
   getTrackRadio,
   resolveAudioStream,
+  resolveVideoStream,
   searchCatalog,
   type StreamSource,
 } from "./innertube.ts";
@@ -35,8 +36,28 @@ app.use(
     origin: ["http://localhost:5173", "http://127.0.0.1:5173"],
     allowMethods: ["GET", "OPTIONS"],
     allowHeaders: ["X-Spicy-Lyrics-Key"],
+    exposeHeaders: ["X-Muze-Stream-Mode", "X-Muze-Stream-Bitrate", "X-Muze-Stream-Itag"],
   }),
 );
+
+type StreamKind = "audio" | "video";
+
+function streamCacheKey(videoId: string, kind: StreamKind, quality: AudioQuality): string {
+  return kind === "video" ? `${videoId}:video` : `${videoId}:audio:${quality}`;
+}
+
+function applyStreamMetaHeaders(
+  headers: Headers,
+  meta: { itag?: number; bitrate?: number; audioOnly?: boolean },
+): void {
+  headers.set("X-Muze-Stream-Mode", meta.audioOnly ? "audio-only" : "progressive");
+  if (typeof meta.bitrate === "number" && meta.bitrate > 0) {
+    headers.set("X-Muze-Stream-Bitrate", String(meta.bitrate));
+  }
+  if (typeof meta.itag === "number" && meta.itag > 0) {
+    headers.set("X-Muze-Stream-Itag", String(meta.itag));
+  }
+}
 
 // Short in-memory cache so Range seek requests reuse the resolved YouTube URL
 const streamCache = new Map<string, { source: StreamSource; expiresAt: number }>();
@@ -52,6 +73,9 @@ interface HeadChunk {
   bytes: Uint8Array<ArrayBuffer>;
   totalLength: number;
   mimeType: string;
+  itag?: number;
+  bitrate?: number;
+  audioOnly?: boolean;
   expiresAt: number;
 }
 
@@ -70,10 +94,11 @@ function setBoundedMap<V>(map: Map<string, V>, key: string, value: V, maxSize: n
 
 async function getCachedStream(
   videoId: string,
-  quality: AudioQuality = "hifi",
+  kind: StreamKind,
+  quality: AudioQuality = "normal",
   forceRefresh = false,
 ): Promise<StreamSource> {
-  const key = `${videoId}:${quality}`;
+  const key = streamCacheKey(videoId, kind, quality);
   const now = Date.now();
   if (!forceRefresh) {
     const cached = streamCache.get(key);
@@ -84,7 +109,10 @@ async function getCachedStream(
     if (pending) return pending;
   }
 
-  const job = resolveAudioStream(videoId, quality)
+  const resolver =
+    kind === "video" ? resolveVideoStream(videoId) : resolveAudioStream(videoId, quality);
+
+  const job = resolver
     .then((source) => {
       setBoundedMap(streamCache, key, { source, expiresAt: Date.now() + STREAM_TTL_MS }, STREAM_CACHE_MAX);
       return source;
@@ -101,18 +129,19 @@ async function getCachedStream(
 
 async function fetchWithRefresh(
   videoId: string,
+  kind: StreamKind,
   quality: AudioQuality,
   headers: Record<string, string>,
   signal?: AbortSignal,
 ): Promise<{ source: StreamSource; upstream: Response }> {
-  const key = `${videoId}:${quality}`;
-  let source = await getCachedStream(videoId, quality);
+  const key = streamCacheKey(videoId, kind, quality);
+  let source = await getCachedStream(videoId, kind, quality);
   let upstream = await fetch(source.url, { headers, signal });
 
   // Stale or throttled cached URL: evict and re-resolve once before failing
   if (upstream.status === 403 || upstream.status === 410) {
     streamCache.delete(key);
-    source = await getCachedStream(videoId, quality, true);
+    source = await getCachedStream(videoId, kind, quality, true);
     upstream = await fetch(source.url, { headers, signal });
   }
 
@@ -121,9 +150,10 @@ async function fetchWithRefresh(
 
 async function warmTrackHead(
   videoId: string,
-  quality: AudioQuality = "hifi",
+  kind: StreamKind,
+  quality: AudioQuality = "normal",
 ): Promise<HeadChunk | null> {
-  const key = `${videoId}:${quality}`;
+  const key = streamCacheKey(videoId, kind, quality);
   const now = Date.now();
   const cached = headCache.get(key);
   if (cached && cached.expiresAt > now) {
@@ -133,7 +163,7 @@ async function warmTrackHead(
   if (existing) return existing;
 
   const job = (async (): Promise<HeadChunk | null> => {
-    const { source, upstream } = await fetchWithRefresh(videoId, quality, {
+    const { source, upstream } = await fetchWithRefresh(videoId, kind, quality, {
       Range: `bytes=0-${HEAD_BYTES - 1}`,
     });
     if (!upstream.ok && upstream.status !== 206) {
@@ -151,6 +181,9 @@ async function warmTrackHead(
       bytes,
       totalLength,
       mimeType: upstream.headers.get("content-type") ?? source.mimeType,
+      itag: source.itag,
+      bitrate: source.bitrate,
+      audioOnly: source.audioOnly,
       expiresAt: Date.now() + STREAM_TTL_MS,
     };
     setBoundedMap(headCache, key, chunk, HEAD_CACHE_MAX);
@@ -252,12 +285,21 @@ app.get("/api/tracks/:id/prepare", async (c) => {
   if (!/^[\w-]{6,20}$/.test(videoId)) {
     return c.json({ error: "Invalid track id" }, 400);
   }
-  const quality = normalizeAudioQuality(c.req.query("quality"));
-  const head = await warmTrackHead(videoId, quality);
+  const kind: StreamKind = c.req.query("video") === "1" ? "video" : "audio";
+  const quality = kind === "video" ? "hifi" : normalizeAudioQuality(c.req.query("quality"));
+  const head = await warmTrackHead(videoId, kind, quality);
   if (!head) {
     return c.json({ error: "Unable to prepare track stream" }, 502);
   }
-  return c.json({ ok: true });
+  return c.json({
+    ok: true,
+    stream: {
+      mimeType: head.mimeType,
+      itag: head.itag,
+      bitrate: head.bitrate,
+      audioOnly: Boolean(head.audioOnly),
+    },
+  });
 });
 
 app.get("/api/tracks/:id/stream", async (c) => {
@@ -266,8 +308,9 @@ app.get("/api/tracks/:id/stream", async (c) => {
     return c.json({ error: "Invalid track id" }, 400);
   }
   const requireVideo = c.req.query("video") === "1";
+  const kind: StreamKind = requireVideo ? "video" : "audio";
   const quality = requireVideo ? "hifi" : normalizeAudioQuality(c.req.query("quality"));
-  const cacheKey = `${videoId}:${quality}`;
+  const cacheKey = streamCacheKey(videoId, kind, quality);
 
   try {
     const range = c.req.header("range");
@@ -289,6 +332,7 @@ app.get("/api/tracks/:id/stream", async (c) => {
         headers.set("Accept-Ranges", "bytes");
         headers.set("Content-Length", String(slice.byteLength));
         headers.set("Content-Range", `bytes 0-${end}/${freshHead.totalLength}`);
+        applyStreamMetaHeaders(headers, freshHead);
         return new Response(slice, { status: 206, headers });
       }
 
@@ -303,6 +347,7 @@ app.get("/api/tracks/:id/stream", async (c) => {
             `bytes 0-${freshHead.totalLength - 1}/${freshHead.totalLength}`,
           );
         }
+        applyStreamMetaHeaders(headers, freshHead);
         return new Response(freshHead.bytes.slice(), { status: match ? 206 : 200, headers });
       }
 
@@ -317,7 +362,7 @@ app.get("/api/tracks/:id/stream", async (c) => {
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
           controller.enqueue(freshHead.bytes);
-          tailPromise = fetchWithRefresh(videoId, quality, { Range: tailRange }, tailAc.signal).then(
+          tailPromise = fetchWithRefresh(videoId, kind, quality, { Range: tailRange }, tailAc.signal).then(
             ({ upstream }) => upstream,
           );
         },
@@ -355,13 +400,14 @@ app.get("/api/tracks/:id/stream", async (c) => {
       if (match) {
         headers.set("Content-Range", `bytes 0-${respEnd}/${freshHead.totalLength}`);
       }
+      applyStreamMetaHeaders(headers, freshHead);
       return new Response(body, { status: match ? 206 : 200, headers });
     }
 
     const upstreamHeaders: Record<string, string> = {};
     if (range) upstreamHeaders["Range"] = range;
 
-    const { source, upstream } = await fetchWithRefresh(videoId, quality, upstreamHeaders);
+    const { source, upstream } = await fetchWithRefresh(videoId, kind, quality, upstreamHeaders);
 
     if (!upstream.ok && upstream.status !== 206) {
       streamCache.delete(cacheKey);
@@ -381,6 +427,7 @@ app.get("/api/tracks/:id/stream", async (c) => {
     if (contentLength) headers.set("Content-Length", contentLength);
     const contentRange = upstream.headers.get("content-range");
     if (contentRange) headers.set("Content-Range", contentRange);
+    applyStreamMetaHeaders(headers, source);
 
     return new Response(upstream.body, {
       status: upstream.status,

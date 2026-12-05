@@ -194,7 +194,7 @@ export function warmTrackMusicVideo(queryClient: QueryClient, track: Track): voi
     })
     .then((mv) => {
       if (mv?.videoId) {
-        prepareTrack(mv.videoId, "hifi");
+        prepareVideo(mv.videoId);
       }
     })
     .catch(() => {});
@@ -207,13 +207,33 @@ const PREPARE_TTL_MS = 5 * 60 * 1000;
 export function prepareTrack(sourceId: string, quality?: AudioQuality): void {
   if (!sourceId) return;
   const q = quality ?? usePlayerStore.getState().audioQuality;
-  const cacheKey = `${sourceId}:${q}`;
+  const cacheKey = `${sourceId}:audio:${q}`;
   const now = Date.now();
   const prev = preparedAt.get(cacheKey);
   if (prev && now - prev < PREPARE_TTL_MS) return;
   preparedAt.set(cacheKey, now);
 
   void fetch(`/api/tracks/${encodeURIComponent(sourceId)}/prepare?quality=${encodeURIComponent(q)}`, {
+    priority: "low",
+  } as RequestInit)
+    .then((res) => {
+      if (!res.ok) preparedAt.delete(cacheKey);
+    })
+    .catch(() => {
+      preparedAt.delete(cacheKey);
+    });
+}
+
+// Best-effort pre-warm for fullscreen music video kept separate from audio cache
+export function prepareVideo(videoId: string): void {
+  if (!videoId) return;
+  const cacheKey = `${videoId}:video`;
+  const now = Date.now();
+  const prev = preparedAt.get(cacheKey);
+  if (prev && now - prev < PREPARE_TTL_MS) return;
+  preparedAt.set(cacheKey, now);
+
+  void fetch(`/api/tracks/${encodeURIComponent(videoId)}/prepare?video=1`, {
     priority: "low",
   } as RequestInit)
     .then((res) => {

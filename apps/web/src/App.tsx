@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from "react";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { NowPlayingPanel } from "./components/NowPlayingPanel.tsx";
@@ -47,6 +47,62 @@ function isEditableElement(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
 }
 
+function collectVisibleFlipUnits(
+  root: HTMLElement,
+  viewHeight: number,
+): Array<{ el: HTMLElement; rect: DOMRect }> {
+  const out: Array<{ el: HTMLElement; rect: DOMRect }> = [];
+  const queue: Array<{ container: HTMLElement; borderWidth: number }> = [];
+  const pads = root.querySelectorAll<HTMLElement>(".muze-right-pad");
+  for (const pad of pads) {
+    const r = pad.getBoundingClientRect();
+    if (r.bottom < -40 || r.top > viewHeight + 40 || r.width <= 0 || r.height <= 0) continue;
+    queue.push({ container: pad, borderWidth: r.width });
+  }
+
+  let head = 0;
+  while (head < queue.length && out.length < 72) {
+    const { container, borderWidth } = queue[head++]!;
+    const cs = window.getComputedStyle(container);
+    if (cs.overflowX === "auto" || cs.overflowX === "scroll") continue;
+
+    const contentWidth =
+      borderWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+    const isGrid = cs.display === "grid" || cs.display === "inline-grid";
+    const isHorizontalFlex =
+      (cs.display === "flex" || cs.display === "inline-flex") &&
+      !cs.flexDirection.startsWith("column");
+
+    for (const rawChild of container.children) {
+      if (!(rawChild instanceof HTMLElement)) continue;
+      if (out.length >= 72) break;
+      const rect = rawChild.getBoundingClientRect();
+      if (rect.bottom < -40 || rect.top > viewHeight + 40 || rect.width <= 0 || rect.height <= 0) {
+        continue;
+      }
+
+      const tag = rawChild.tagName;
+      const isAtomicTag =
+        tag === "BUTTON" || tag === "A" || tag === "IMG" || tag === "INPUT" || tag === "FORM";
+      const isNarrowUnit = rect.width < contentWidth - 16;
+
+      if (
+        isGrid ||
+        isHorizontalFlex ||
+        isAtomicTag ||
+        isNarrowUnit ||
+        rawChild.childElementCount === 0
+      ) {
+        out.push({ el: rawChild, rect });
+      } else {
+        queue.push({ container: rawChild, borderWidth: rect.width });
+      }
+    }
+  }
+
+  return out;
+}
+
 function Shell() {
   const navigate = useNavigate();
   const palette = usePlayerStore((s) => s.palette);
@@ -57,7 +113,75 @@ function Shell() {
   const fullscreenLyricsOpen = usePlayerStore((s) => s.fullscreenLyricsOpen);
   const immersiveFullscreenOpen = usePlayerStore((s) => s.immersiveFullscreenOpen);
 
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const mainRef = useRef<HTMLElement | null>(null);
+  const mainAnimsRef = useRef<Animation[]>([]);
+  const prevNowPlayingRef = useRef(nowPlayingOpen);
   const prevVolumeRef = useRef(0.75);
+
+  useLayoutEffect(() => {
+    const shell = shellRef.current;
+    if (!shell) return;
+
+    if (nowPlayingOpen === prevNowPlayingRef.current) {
+      shell.classList.toggle("now-playing-open", nowPlayingOpen);
+      return;
+    }
+    prevNowPlayingRef.current = nowPlayingOpen;
+
+    const main = mainRef.current;
+    if (
+      !main ||
+      immersiveFullscreenOpen ||
+      window.innerWidth < 1024 ||
+      usePlayerStore.getState().reduceGlass
+    ) {
+      for (const anim of mainAnimsRef.current) anim.cancel();
+      mainAnimsRef.current = [];
+      shell.classList.toggle("now-playing-open", nowPlayingOpen);
+      return;
+    }
+
+    // One-pass GPU FLIP: snapshot visible item positions, apply final layout once, then glide via translate3d
+    const beforeUnits = collectVisibleFlipUnits(main, window.innerHeight);
+    for (const anim of mainAnimsRef.current) anim.cancel();
+    mainAnimsRef.current = [];
+
+    shell.classList.toggle("now-playing-open", nowPlayingOpen);
+
+    const deltas = beforeUnits.map(({ el, rect }) => {
+      const after = el.getBoundingClientRect();
+      return { el, dx: rect.left - after.left, dy: rect.top - after.top };
+    });
+
+    const duration = nowPlayingOpen ? 360 : 280;
+    const easing = nowPlayingOpen
+      ? "cubic-bezier(0.22, 1, 0.36, 1)"
+      : "cubic-bezier(0.32, 0.72, 0, 1)";
+
+    const nextAnims: Animation[] = [];
+    for (const { el, dx, dy } of deltas) {
+      if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
+      nextAnims.push(
+        el.animate(
+          [
+            { transform: `translate3d(${dx}px, ${dy}px, 0)` },
+            { transform: "translate3d(0px, 0px, 0)" },
+          ],
+          { duration, easing },
+        ),
+      );
+    }
+    mainAnimsRef.current = nextAnims;
+    const lastAnim = nextAnims[nextAnims.length - 1];
+    if (lastAnim) {
+      lastAnim.onfinish = () => {
+        if (mainAnimsRef.current === nextAnims) {
+          mainAnimsRef.current = [];
+        }
+      };
+    }
+  }, [nowPlayingOpen, immersiveFullscreenOpen]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -130,9 +254,8 @@ function Shell() {
 
   return (
     <div
-      className={`flex h-full w-full overflow-clip bg-[var(--bg-main)] text-[var(--text-primary)] ${
-        nowPlayingOpen ? "now-playing-open" : ""
-      }`}
+      ref={shellRef}
+      className="flex h-full w-full overflow-clip bg-[var(--bg-main)] text-[var(--text-primary)]"
     >
       {immersiveFullscreenOpen ? (
         <Suspense fallback={null}>
@@ -168,7 +291,11 @@ function Shell() {
               </NavLink>
             </nav>
 
-            <main className="min-w-0 flex-1 overflow-y-auto">
+            <main
+              ref={mainRef}
+              style={{ contain: "layout style" }}
+              className="min-w-0 flex-1 overflow-y-auto"
+            >
               <Suspense fallback={<PageRouteFallback />}>
                 <Routes>
                   <Route path="/" element={<HomePage />} />
@@ -184,7 +311,7 @@ function Shell() {
             </main>
           </div>
 
-          {nowPlayingOpen && <NowPlayingPanel />}
+          <NowPlayingPanel open={nowPlayingOpen} />
           {fullscreenLyricsOpen && (
             <Suspense fallback={null}>
               <FullscreenLyricsOverlay />

@@ -633,14 +633,17 @@ export interface StreamSource {
   url: string;
   mimeType: string;
   contentLength?: number;
+  itag?: number;
+  bitrate?: number;
+  audioOnly?: boolean;
 }
 
-// shortcut: progressive itag 18 avoids BotGuard PO-token 1MB cap on adaptive audio; upgrade to PO-token/SABR audio-only streams in Phase 2
+// shortcut: progressive itag 18 keeps anonymous Phase 1 streaming reliable; higher bitrates via user YouTube Premium session in Phase 2
 const FALLBACK_ADAPTIVE_CLIENTS: Types.InnerTubeClient[] = ["YTMUSIC", "IOS"];
 
 export async function resolveAudioStream(
   videoId: string,
-  quality: AudioQuality = "hifi",
+  quality: AudioQuality = "normal",
 ): Promise<StreamSource> {
   const yt = await getInnertube();
   let lastError: unknown = null;
@@ -664,6 +667,9 @@ export async function resolveAudioStream(
           url,
           mimeType: prog.mime_type?.split(";")[0] ?? "video/mp4",
           contentLength: prog.content_length ? Number(prog.content_length) : undefined,
+          itag: prog.itag,
+          bitrate: prog.average_bitrate ?? prog.bitrate,
+          audioOnly: !prog.has_video,
         };
       }
     }
@@ -698,6 +704,9 @@ export async function resolveAudioStream(
         url,
         mimeType,
         contentLength: format.content_length ? Number(format.content_length) : undefined,
+        itag: format.itag,
+        bitrate: format.average_bitrate ?? format.bitrate,
+        audioOnly: !format.has_video,
       };
     } catch (err) {
       lastError = err;
@@ -707,6 +716,25 @@ export async function resolveAudioStream(
   throw lastError instanceof Error
     ? lastError
     : new Error("Could not resolve playable audio stream URL");
+}
+
+export async function resolveVideoStream(videoId: string): Promise<StreamSource> {
+  const yt = await getInnertube();
+  const info = await yt.getBasicInfo(videoId, { client: "YTMUSIC" });
+  const progressiveVideo = (info.streaming_data?.formats ?? []).find((f) => f.has_video);
+  const format = progressiveVideo ?? info.chooseFormat({ type: "video", quality: "360p" });
+  const url = await format.decipher(yt.session.player);
+  if (!url) {
+    throw new Error("Could not resolve playable video stream URL");
+  }
+  return {
+    url,
+    mimeType: format.mime_type?.split(";")[0] ?? "video/mp4",
+    contentLength: format.content_length ? Number(format.content_length) : undefined,
+    itag: format.itag,
+    bitrate: format.average_bitrate ?? format.bitrate,
+    audioOnly: false,
+  };
 }
 
 export async function fetchYtMusicPlainLyrics(videoId: string): Promise<string | null> {

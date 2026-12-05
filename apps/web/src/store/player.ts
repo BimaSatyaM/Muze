@@ -1,12 +1,20 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { normalizeAudioQuality, upgradeThumbnailUrl, type AudioQuality, type Playlist, type Track } from "@muze/core";
+import {
+  DEFAULT_AUDIO_QUALITY,
+  normalizeAudioQuality,
+  requiresYtMusicAccount,
+  upgradeThumbnailUrl,
+  type AudioQuality,
+  type Playlist,
+  type Track,
+} from "@muze/core";
 
 export type { AudioQuality };
 
 export type RepeatMode = "off" | "all" | "one";
 export type ThemeMode = "dark" | "light";
-export type PaletteFamily = "terracotta" | "periwinkle" | "sage";
+export type PaletteFamily = "terracotta" | "periwinkle" | "sage" | "frost";
 export type FullscreenBgMode = "video" | "cover";
 export type QueueContextKind =
   | "playlist"
@@ -66,6 +74,7 @@ interface PlayerState {
   reduceGlass: boolean;
   fullscreenBgMode: FullscreenBgMode;
   audioQuality: AudioQuality;
+  ytMusicSignedIn: boolean;
   spicyLyricsKey: string;
 
   playTrack: (track: Track, queue?: Track[], context?: QueueContext | null) => void;
@@ -210,7 +219,8 @@ export const usePlayerStore = create<PlayerState>()(
       theme: "dark",
       reduceGlass: false,
       fullscreenBgMode: "video",
-      audioQuality: "hifi",
+      audioQuality: DEFAULT_AUDIO_QUALITY,
+      ytMusicSignedIn: false,
       spicyLyricsKey: "",
 
       playTrack: (rawTrack, queue, context) => {
@@ -547,7 +557,11 @@ export const usePlayerStore = create<PlayerState>()(
       setTheme: (theme) => set({ theme }),
       setReduceGlass: (reduceGlass) => set({ reduceGlass }),
       setFullscreenBgMode: (fullscreenBgMode) => set({ fullscreenBgMode }),
-      setAudioQuality: (audioQuality) => set({ audioQuality: normalizeAudioQuality(audioQuality) }),
+      setAudioQuality: (audioQuality) => {
+        const next = normalizeAudioQuality(audioQuality);
+        if (!get().ytMusicSignedIn && requiresYtMusicAccount(next)) return;
+        set({ audioQuality: next });
+      },
       setSpicyLyricsKey: (spicyLyricsKey) => set({ spicyLyricsKey: spicyLyricsKey.trim() }),
     }),
     {
@@ -603,10 +617,16 @@ export const usePlayerStore = create<PlayerState>()(
           }
         }
 
+        const normalizedQuality = normalizeAudioQuality(saved.audioQuality);
+        const audioQuality = requiresYtMusicAccount(normalizedQuality)
+          ? DEFAULT_AUDIO_QUALITY
+          : normalizedQuality;
+
         return {
           ...currentState,
           ...saved,
-          audioQuality: normalizeAudioQuality(saved.audioQuality),
+          ytMusicSignedIn: false,
+          audioQuality,
           currentTrack: restoredTrack,
           queue,
           queueIndex,

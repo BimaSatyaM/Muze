@@ -1,3 +1,6 @@
+import { useEffect, useRef, useState } from "react";
+import { requiresYtMusicAccount } from "@muze/core";
+import { CheckIcon, ChevronDownIcon, LockIcon } from "../components/Icons.tsx";
 import {
   usePlayerStore,
   type AudioQuality,
@@ -7,26 +10,24 @@ import {
 } from "../store/player.ts";
 
 const AUDIO_QUALITY_OPTIONS: Array<{ id: AudioQuality; label: string; desc: string }> = [
-  { id: "low", label: "Low", desc: "Lowest bitrate (~48 kbps) to save mobile data." },
-  { id: "normal", label: "Normal", desc: "Balanced bitrate (~67-96 kbps) for everyday listening." },
-  { id: "high", label: "High", desc: "High bitrate (up to 192 kbps) for crisp detail." },
-  {
-    id: "hifi",
-    label: "Hi-Fi",
-    desc: "Highest bitrate or lossless quality available from the active source.",
-  },
+  { id: "low", label: "Low", desc: "Lower bitrate to save data." },
+  { id: "normal", label: "Normal", desc: "Standard quality (~96 kbps AAC). Default for guest playback." },
+  { id: "high", label: "High", desc: "Higher bitrate audio (requires YouTube Music sign-in)." },
+  { id: "hifi", label: "Hi-Fi", desc: "Best available quality (requires YouTube Music sign-in)." },
 ];
 
 const PALETTES: Array<{ id: PaletteFamily; label: string }> = [
   { id: "terracotta", label: "Terracotta" },
   { id: "periwinkle", label: "Periwinkle" },
   { id: "sage", label: "Sage" },
+  { id: "frost", label: "Frosty Ice" },
 ];
 
 const PALETTE_NAMES: Record<PaletteFamily, string> = {
   terracotta: "Terracotta glass",
   periwinkle: "Periwinkle Night",
   sage: "Sage glass",
+  frost: "Frosty Ice",
 };
 
 export function SettingsPage() {
@@ -35,6 +36,7 @@ export function SettingsPage() {
   const reduceGlass = usePlayerStore((s) => s.reduceGlass);
   const fullscreenBgMode = usePlayerStore((s) => s.fullscreenBgMode);
   const audioQuality = usePlayerStore((s) => s.audioQuality);
+  const ytMusicSignedIn = usePlayerStore((s) => s.ytMusicSignedIn);
   const autoplay = usePlayerStore((s) => s.autoplay);
   const likedTracks = usePlayerStore((s) => s.likedTracks);
   const playlists = usePlayerStore((s) => s.playlists);
@@ -47,6 +49,36 @@ export function SettingsPage() {
   const setAudioQuality = usePlayerStore((s) => s.setAudioQuality);
   const setAutoplay = usePlayerStore((s) => s.setAutoplay);
   const clearRecentlyPlayed = usePlayerStore((s) => s.clearRecentlyPlayed);
+
+  const [qualityAuthNotice, setQualityAuthNotice] = useState<string | null>(null);
+  const [openMenuPalette, setOpenMenuPalette] = useState<PaletteFamily | null>(null);
+  const paletteGroupRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!openMenuPalette) return;
+
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (!(target instanceof Node)) return;
+      if (paletteGroupRef.current?.contains(target)) return;
+      setOpenMenuPalette(null);
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        e.preventDefault();
+        setOpenMenuPalette(null);
+      }
+    };
+
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [openMenuPalette]);
 
   const modes: Array<{ id: ThemeMode; label: string }> = [
     { id: "dark", label: "Dark" },
@@ -72,61 +104,76 @@ export function SettingsPage() {
           <div>
             <div className="text-sm font-semibold text-[var(--text-primary)]">Palette</div>
             <div className="text-[13px] text-[var(--text-secondary)]">
-              {PALETTE_NAMES[palette]} {theme} active. Switch palette anytime.
+              {PALETTE_NAMES[palette]} ({theme === "dark" ? "Dark" : "Light"}) active. Click any palette to choose Dark or Light.
             </div>
           </div>
-          <div className="flex items-center gap-5 text-sm font-semibold">
-            {PALETTES.map((item) => {
+          <div ref={paletteGroupRef} className="flex flex-wrap items-center gap-5 text-sm font-semibold">
+            {PALETTES.map((item, idx) => {
               const active = palette === item.id;
+              const isOpen = openMenuPalette === item.id;
+              const menuAlign =
+                idx === 0
+                  ? "left-0"
+                  : idx === PALETTES.length - 1
+                    ? "right-0"
+                    : "left-1/2 -translate-x-1/2";
               return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setPalette(item.id)}
-                  aria-pressed={active}
-                  className={`relative pb-1 transition-colors ${
-                    active
-                      ? "text-[var(--primary)]"
-                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  {item.label}
-                  {active && (
-                    <span className="absolute right-0 bottom-0 left-0 h-[2px] rounded-full bg-[var(--primary)]" />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+                <div key={item.id} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setOpenMenuPalette((prev) => (prev === item.id ? null : item.id))}
+                    aria-expanded={isOpen}
+                    aria-haspopup="menu"
+                    className={`relative inline-flex items-center gap-1 pb-1 transition-colors ${
+                      active || isOpen
+                        ? "text-[var(--primary)]"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <span>{item.label}</span>
+                    <ChevronDownIcon
+                      className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                        isOpen ? "rotate-180" : ""
+                      }`}
+                    />
+                    {active && (
+                      <span className="absolute right-0 bottom-0 left-0 h-[2px] rounded-full bg-[var(--primary)]" />
+                    )}
+                  </button>
 
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <div className="text-sm font-semibold text-[var(--text-primary)]">Theme mode</div>
-            <div className="text-[13px] text-[var(--text-secondary)]">
-              {theme === "dark" ? "Dark mode active." : "Light paper active."} Switch anytime.
-            </div>
-          </div>
-          <div className="flex items-center gap-5 text-sm font-semibold">
-            {modes.map((item) => {
-              const active = theme === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setTheme(item.id)}
-                  aria-pressed={active}
-                  className={`relative pb-1 transition-colors ${
-                    active
-                      ? "text-[var(--primary)]"
-                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  {item.label}
-                  {active && (
-                    <span className="absolute right-0 bottom-0 left-0 h-[2px] rounded-full bg-[var(--primary)]" />
+                  {isOpen && (
+                    <div
+                      role="menu"
+                      aria-label={`${item.label} theme mode`}
+                      className={`absolute top-full z-40 mt-2 flex min-w-[116px] flex-col gap-0.5 rounded-xl border border-[var(--panel-edge)] bg-[var(--panel-solid)] p-1.5 shadow-[var(--glass-shadow)] ${menuAlign}`}
+                    >
+                      {modes.map((mode) => {
+                        const modeSelected = active && theme === mode.id;
+                        return (
+                          <button
+                            key={mode.id}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={modeSelected}
+                            onClick={() => {
+                              setPalette(item.id);
+                              setTheme(mode.id);
+                              setOpenMenuPalette(null);
+                            }}
+                            className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-semibold transition-colors ${
+                              modeSelected
+                                ? "bg-[var(--bg-card-hover)] text-[var(--primary)]"
+                                : "text-[var(--text-primary)] hover:bg-[var(--bg-card-hover)]"
+                            }`}
+                          >
+                            <span>{mode.label}</span>
+                            {modeSelected && <CheckIcon className="h-3.5 w-3.5 text-[var(--primary)]" />}
+                          </button>
+                        );
+                      })}
+                    </div>
                   )}
-                </button>
+                </div>
               );
             })}
           </div>
@@ -201,28 +248,56 @@ export function SettingsPage() {
         </h2>
 
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
+          <div className="max-w-md">
             <div className="text-sm font-semibold text-[var(--text-primary)]">Audio quality</div>
             <div className="text-[13px] text-[var(--text-secondary)]">
-              {(AUDIO_QUALITY_OPTIONS.find((opt) => opt.id === audioQuality) ?? AUDIO_QUALITY_OPTIONS[3]!).desc}
+              {(AUDIO_QUALITY_OPTIONS.find((opt) => opt.id === audioQuality) ?? AUDIO_QUALITY_OPTIONS[1]!).desc}
             </div>
+            {qualityAuthNotice && (
+              <div role="status" className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                <span className="font-medium text-[var(--primary)]">
+                  Sign in to your YouTube Music account first to use {qualityAuthNotice} quality.
+                </span>
+                <span className="text-[var(--text-secondary)]">
+                  YouTube Music sign-in is coming in Phase 2.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setQualityAuthNotice(null)}
+                  className="font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
           </div>
           <div className="flex items-center gap-5 text-sm font-semibold">
             {AUDIO_QUALITY_OPTIONS.map((item) => {
               const active = audioQuality === item.id;
+              const locked = !ytMusicSignedIn && requiresYtMusicAccount(item.id);
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setAudioQuality(item.id)}
+                  onClick={() => {
+                    if (locked) {
+                      setQualityAuthNotice(item.label);
+                      return;
+                    }
+                    setQualityAuthNotice(null);
+                    setAudioQuality(item.id);
+                  }}
                   aria-pressed={active}
-                  className={`relative pb-1 transition-colors ${
+                  className={`relative inline-flex items-center gap-1 pb-1 transition-colors ${
                     active
                       ? "text-[var(--primary)]"
-                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      : locked
+                        ? "text-[var(--text-secondary)] opacity-70 hover:text-[var(--text-primary)] hover:opacity-100"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  {item.label}
+                  <span>{item.label}</span>
+                  {locked && <LockIcon className="h-3 w-3 opacity-70" />}
                   {active && (
                     <span className="absolute right-0 bottom-0 left-0 h-[2px] rounded-full bg-[var(--primary)]" />
                   )}

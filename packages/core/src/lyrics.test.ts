@@ -7,6 +7,7 @@ import {
   normalizeAudioQuality,
   parseYouTubeTrackCredits,
   pickOfficialMusicVideo,
+  requiresYtMusicAccount,
   selectAudioFormatByQuality,
   upgradeThumbnailUrl,
   type Track,
@@ -299,14 +300,19 @@ test("interleaveRecommendations round-robins lists, deduplicates, and excludes s
   );
 });
 
-test("normalizeAudioQuality preserves valid tiers and defaults to hifi", () => {
+test("normalizeAudioQuality preserves valid tiers and defaults to normal", () => {
   assert.equal(normalizeAudioQuality("low"), "low");
   assert.equal(normalizeAudioQuality("normal"), "normal");
   assert.equal(normalizeAudioQuality("high"), "high");
   assert.equal(normalizeAudioQuality("hifi"), "hifi");
-  assert.equal(normalizeAudioQuality("lossless"), "hifi");
-  assert.equal(normalizeAudioQuality(undefined), "hifi");
-  assert.equal(normalizeAudioQuality(123), "hifi");
+  assert.equal(normalizeAudioQuality("lossless"), "normal");
+  assert.equal(normalizeAudioQuality(undefined), "normal");
+  assert.equal(normalizeAudioQuality(123), "normal");
+
+  assert.equal(requiresYtMusicAccount("low"), false);
+  assert.equal(requiresYtMusicAccount("normal"), false);
+  assert.equal(requiresYtMusicAccount("high"), true);
+  assert.equal(requiresYtMusicAccount("hifi"), true);
 });
 
 test("selectAudioFormatByQuality picks appropriate bitrates across tiers", () => {

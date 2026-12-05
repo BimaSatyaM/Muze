@@ -413,12 +413,17 @@ export function interleaveRecommendations(
 export type AudioQuality = "low" | "normal" | "high" | "hifi";
 
 export const AUDIO_QUALITIES: readonly AudioQuality[] = ["low", "normal", "high", "hifi"];
+export const DEFAULT_AUDIO_QUALITY: AudioQuality = "normal";
 
 export function normalizeAudioQuality(value: unknown): AudioQuality {
   if (typeof value === "string" && (AUDIO_QUALITIES as readonly string[]).includes(value)) {
     return value as AudioQuality;
   }
-  return "hifi";
+  return DEFAULT_AUDIO_QUALITY;
+}
+
+export function requiresYtMusicAccount(quality: AudioQuality): boolean {
+  return quality === "high" || quality === "hifi";
 }
 
 export interface AudioFormatCandidate {

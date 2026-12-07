@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useNavigate } from "react-router";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import type { AlbumSummary, ArtistSummary, Track } from "@muze/core";
+import type {
+  AlbumSummary,
+  ArtistSummary,
+  ProfileSummary,
+  RemotePlaylistSummary,
+  Track,
+} from "@muze/core";
 import { getSearchSuggestions, prepareTrack } from "../lib/api.ts";
 import { handleCoverError } from "../lib/cover.ts";
 import { usePlayerStore } from "../store/player.ts";
@@ -24,7 +30,9 @@ type PopupItem =
   | { key: string; kind: "query"; query: string }
   | { key: string; kind: "track"; track: Track }
   | { key: string; kind: "artist"; artist: ArtistSummary }
-  | { key: string; kind: "album"; album: AlbumSummary };
+  | { key: string; kind: "album"; album: AlbumSummary }
+  | { key: string; kind: "playlist"; playlist: RemotePlaylistSummary }
+  | { key: string; kind: "profile"; profile: ProfileSummary };
 
 function normalizeQuery(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9\s]/g, "").replace(/\s+/g, " ").trim();
@@ -143,17 +151,27 @@ export function SearchBar({
     let entityCount = 0;
 
     for (const track of preferredTracks) {
-      if (entityCount >= 4) break;
+      if (entityCount >= 5) break;
       out.push({ key: `t:${track.id}`, kind: "track", track });
       entityCount += 1;
     }
     for (const artist of activeSuggestions.artists) {
-      if (entityCount >= 4) break;
+      if (entityCount >= 5) break;
       out.push({ key: `ar:${artist.id}`, kind: "artist", artist });
       entityCount += 1;
     }
+    for (const playlist of activeSuggestions.playlists ?? []) {
+      if (entityCount >= 5) break;
+      out.push({ key: `pl:${playlist.id}`, kind: "playlist", playlist });
+      entityCount += 1;
+    }
+    for (const profile of activeSuggestions.profiles ?? []) {
+      if (entityCount >= 5) break;
+      out.push({ key: `pr:${profile.id}`, kind: "profile", profile });
+      entityCount += 1;
+    }
     for (const album of activeSuggestions.albums) {
-      if (entityCount >= 4) break;
+      if (entityCount >= 5) break;
       out.push({ key: `al:${album.id}`, kind: "album", album });
       entityCount += 1;
     }
@@ -176,6 +194,16 @@ export function SearchBar({
     if (item.kind === "artist") {
       addRecentSearch(item.artist.name);
       navigate(`/artist/${encodeURIComponent(item.artist.id)}`);
+      return;
+    }
+    if (item.kind === "playlist") {
+      addRecentSearch(item.playlist.title);
+      navigate(`/playlist/${encodeURIComponent(item.playlist.id)}`);
+      return;
+    }
+    if (item.kind === "profile") {
+      addRecentSearch(item.profile.name);
+      navigate(`/profile/${encodeURIComponent(item.profile.id)}`);
       return;
     }
     addRecentSearch(item.album.title);
@@ -326,7 +354,7 @@ export function SearchBar({
     >
       <form onSubmit={onSubmit} autoComplete="off">
         <label htmlFor={`muze-search-${variant}`} className="sr-only">
-          Search songs or artists
+          Search songs, playlists, artists, or people
         </label>
         <div className={shellClass}>
           {isHero ? (
@@ -490,6 +518,85 @@ export function SearchBar({
                             </div>
                             <div className="truncate text-[11px] leading-tight text-[var(--text-secondary)]">
                               Artist{artist.subtitle ? ` · ${artist.subtitle}` : ""}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    }
+
+                    if (item.kind === "playlist") {
+                      const { playlist } = item;
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          onMouseEnter={() => setActiveIdx(idx)}
+                          onClick={() => activatePopupItem(item)}
+                          className={`flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                            isSelected ? "bg-[var(--bg-card-hover)]" : "hover:bg-[var(--bg-card-hover)]"
+                          }`}
+                        >
+                          {playlist.thumbnailUrl ? (
+                            <img
+                              src={playlist.thumbnailUrl}
+                              alt={playlist.title}
+                              width={32}
+                              height={32}
+                              onError={handleCoverError}
+                              className="muze-cover-edge h-8 w-8 shrink-0 rounded-md object-cover"
+                            />
+                          ) : (
+                            <div className="h-8 w-8 shrink-0 rounded-md bg-[var(--bg-panel)]" aria-hidden="true" />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-[13px] font-semibold leading-tight text-[var(--text-primary)]">
+                              {playlist.title}
+                            </div>
+                            <div className="truncate text-[11px] leading-tight text-[var(--text-secondary)]">
+                              Playlist{playlist.subtitle ? ` · ${playlist.subtitle}` : ""}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    }
+
+                    if (item.kind === "profile") {
+                      const { profile } = item;
+                      const sub = profile.subtitle ?? profile.handle;
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          onMouseEnter={() => setActiveIdx(idx)}
+                          onClick={() => activatePopupItem(item)}
+                          className={`flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                            isSelected ? "bg-[var(--bg-card-hover)]" : "hover:bg-[var(--bg-card-hover)]"
+                          }`}
+                        >
+                          {profile.thumbnailUrl ? (
+                            <img
+                              src={profile.thumbnailUrl}
+                              alt={profile.name}
+                              width={32}
+                              height={32}
+                              onError={handleCoverError}
+                              className="muze-cover-edge h-8 w-8 shrink-0 rounded-full object-cover"
+                            />
+                          ) : (
+                            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--bg-panel)] text-xs font-bold text-[var(--text-secondary)]" aria-hidden="true">
+                              {profile.name.trim().charAt(0).toUpperCase() || "U"}
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-[13px] font-semibold leading-tight text-[var(--text-primary)]">
+                              {profile.name}
+                            </div>
+                            <div className="truncate text-[11px] leading-tight text-[var(--text-secondary)]">
+                              Profile{sub ? ` · ${sub}` : ""}
                             </div>
                           </div>
                         </button>

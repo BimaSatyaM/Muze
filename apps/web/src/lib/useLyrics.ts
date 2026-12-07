@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { LyricsProvider, Track } from "@muze/core";
 import { getLyrics } from "./api.ts";
+import { audioEngine } from "./audio.ts";
 import { getCachedLyrics, setCachedLyrics } from "./lyricsCache.ts";
 import { usePlayerStore } from "../store/player.ts";
 
@@ -22,7 +23,8 @@ export function useTrackLyrics(track: Track | null) {
       const cached = await getCachedLyrics(track.id, preferSpicy);
       if (cached) return cached;
 
-      const fetched = await getLyrics(track, spicyLyricsKey);
+      const liveDuration = track.durationSec > 0 ? track.durationSec : Math.round(audioEngine.getDuration());
+      const fetched = await getLyrics(track, spicyLyricsKey, liveDuration);
       if (fetched) {
         void setCachedLyrics(track.id, fetched);
       }

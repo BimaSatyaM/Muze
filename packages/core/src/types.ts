@@ -29,10 +29,26 @@ export interface AlbumSummary {
   thumbnailUrl: string;
 }
 
+export interface ProfileSummary {
+  id: string;
+  name: string;
+  handle?: string;
+  subtitle?: string;
+  thumbnailUrl: string;
+}
+
+export interface ProfileDetail extends ProfileSummary {
+  description?: string;
+  playlists: RemotePlaylistSummary[];
+  tracks: Track[];
+}
+
 export interface SearchResults {
   tracks: Track[];
   artists: ArtistSummary[];
   albums: AlbumSummary[];
+  playlists: RemotePlaylistSummary[];
+  profiles: ProfileSummary[];
 }
 
 export interface SearchSuggestions {
@@ -40,6 +56,8 @@ export interface SearchSuggestions {
   tracks: Track[];
   artists: ArtistSummary[];
   albums: AlbumSummary[];
+  playlists: RemotePlaylistSummary[];
+  profiles: ProfileSummary[];
 }
 
 export interface AlbumDetail extends AlbumSummary {
@@ -54,13 +72,6 @@ export interface ArtistDetail {
   description?: string;
   thumbnailUrl: string;
   topTracks: Track[];
-  albums: AlbumSummary[];
-}
-
-export interface SearchSuggestions {
-  queries: string[];
-  tracks: Track[];
-  artists: ArtistSummary[];
   albums: AlbumSummary[];
 }
 
@@ -97,6 +108,8 @@ export interface RemotePlaylistSummary {
   id: string;
   title: string;
   subtitle?: string;
+  author?: string;
+  authorId?: string;
   thumbnailUrl: string;
 }
 
@@ -157,10 +170,12 @@ export function upgradeThumbnailUrl(url: string): string {
   if (!url) return "";
   if (url.includes("googleusercontent.com") || url.includes("ggpht.com")) {
     return url
-      .replace(/=w(\d+)-h(\d+)/, (full, wStr, hStr) => {
+      .replace(/=w(\d+)(?:(-c))?-h(\d+)/, (full, wStr, crop, hStr) => {
         const w = Number(wStr);
         const h = Number(hStr);
-        return Math.min(w, h) < 544 || Math.max(w, h) > 600 ? "=w544-h544" : full;
+        return Math.min(w, h) < 544 || Math.max(w, h) > 600
+          ? `=w544${(crop as string | undefined) ?? ""}-h544`
+          : full;
       })
       .replace(/=s(\d+)/, (full, sStr) => {
         const s = Number(sStr);
@@ -410,6 +425,195 @@ export function interleaveRecommendations(
   return result;
 }
 
+export function primaryArtistKey(artist: string): string {
+  const cleaned =
+    artist
+      .replace(/\s*-\s*topic\s*$/i, "")
+      .split(/\s*(?:,|&|\bfeat\.?\b|\bft\.?\b|\bx\b|·)\s*/i)[0]
+      ?.trim()
+      .toLowerCase() ?? "";
+  return cleaned === "unknown artist" ? "" : cleaned;
+}
+
+export interface TasteSeedInput {
+  recentlyPlayed: readonly Track[];
+  likedTracks: readonly Track[];
+  playlistTracks?: readonly Track[];
+  trackPlayCounts?: Readonly<Record<string, number>>;
+  artistPlayCounts?: Readonly<Record<string, number>>;
+}
+
+export function selectTasteSeeds(input: TasteSeedInput, maxSeeds = 5): string[] {
+  const likedIds = new Set<string>();
+  const playlistIds = new Set<string>();
+  const recentIndex = new Map<string, number>();
+  const candidates = new Map<string, { track: Track; order: number }>();
+  let order = 0;
+
+  const register = (track: Track) => {
+    if (!track.sourceId || candidates.has(track.sourceId)) return;
+    candidates.set(track.sourceId, { track, order: order++ });
+  };
+
+  input.recentlyPlayed.forEach((track, idx) => {
+    if (!track.sourceId) return;
+    if (!recentIndex.has(track.sourceId)) {
+      recentIndex.set(track.sourceId, idx);
+    }
+    register(track);
+  });
+  for (const track of input.likedTracks) {
+    if (!track.sourceId) continue;
+    likedIds.add(track.sourceId);
+    register(track);
+  }
+  for (const track of input.playlistTracks ?? []) {
+    if (!track.sourceId) continue;
+    playlistIds.add(track.sourceId);
+    register(track);
+  }
+
+  const trackCounts = input.trackPlayCounts ?? {};
+  const artistCounts = input.artistPlayCounts ?? {};
+
+  const scored: Array<{ sourceId: string; artistKey: string; score: number; order: number }> = [];
+  for (const [sourceId, { track, order: itemOrder }] of candidates) {
+    const artistKey = primaryArtistKey(track.artist);
+    const plays = Math.max(trackCounts[sourceId] ?? 0, recentIndex.has(sourceId) ? 1 : 0);
+    const artistPlays = artistKey ? (artistCounts[artistKey] ?? 0) : 0;
+    const recIdx = recentIndex.get(sourceId);
+
+    let score = 0;
+    if (likedIds.has(sourceId)) score += 6;
+    if (playlistIds.has(sourceId)) score += 4;
+    score += Math.min(plays, 8) * 1.8;
+    score += Math.min(artistPlays, 10) * 1.4;
+    if (recIdx !== undefined) {
+      score += Math.max(0, 20 - recIdx) * 0.12;
+    }
+    scored.push({ sourceId, artistKey, score, order: itemOrder });
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.order - b.order);
+
+  const selected: string[] = [];
+  const selectedSet = new Set<string>();
+  const perArtist = new Map<string, number>();
+
+  const trySelect = (item: (typeof scored)[number], artistCap: number): boolean => {
+    if (selectedSet.has(item.sourceId)) return false;
+    if (item.artistKey) {
+      const used = perArtist.get(item.artistKey) ?? 0;
+      if (used >= artistCap) return false;
+      perArtist.set(item.artistKey, used + 1);
+    }
+    selectedSet.add(item.sourceId);
+    selected.push(item.sourceId);
+    return true;
+  };
+
+  // Blend latest-session vibe (highest-affinity tracks from recent 12 plays) with all-time core taste
+  const recentQuota = Math.min(2, Math.floor(maxSeeds / 2));
+  for (const item of scored) {
+    if (selected.length >= recentQuota) break;
+    const recIdx = recentIndex.get(item.sourceId);
+    if (recIdx !== undefined && recIdx < 12) {
+      trySelect(item, 1);
+    }
+  }
+
+  const pickWithCap = (artistCap: number) => {
+    for (const item of scored) {
+      if (selected.length >= maxSeeds) break;
+      trySelect(item, artistCap);
+    }
+  };
+
+  pickWithCap(1);
+  if (selected.length < maxSeeds) pickWithCap(2);
+  if (selected.length < maxSeeds) pickWithCap(maxSeeds);
+
+  return selected;
+}
+
+export function rankTasteRecommendations(
+  lists: Track[][],
+  excludeIds: Iterable<string>,
+  limit = 16,
+): Track[] {
+  const excluded = new Set<string>(excludeIds);
+  const artistSeeds = new Map<string, Set<number>>();
+  const entries = new Map<
+    string,
+    { track: Track; artistKey: string; seedIndices: Set<number>; rankScore: number; order: number }
+  >();
+  let order = 0;
+
+  lists.forEach((list, listIdx) => {
+    list.forEach((track, pos) => {
+      if (!track?.sourceId) return;
+      if (excluded.has(track.sourceId) || excluded.has(track.id)) return;
+      const artistKey = primaryArtistKey(track.artist);
+      if (artistKey) {
+        let set = artistSeeds.get(artistKey);
+        if (!set) {
+          set = new Set<number>();
+          artistSeeds.set(artistKey, set);
+        }
+        set.add(listIdx);
+      }
+
+      const posWeight = 1.6 / (1 + pos * 0.18);
+      const existing = entries.get(track.sourceId);
+      if (existing) {
+        existing.seedIndices.add(listIdx);
+        existing.rankScore += posWeight;
+      } else {
+        entries.set(track.sourceId, {
+          track,
+          artistKey,
+          seedIndices: new Set([listIdx]),
+          rankScore: posWeight,
+          order: order++,
+        });
+      }
+    });
+  });
+
+  const ranked = Array.from(entries.values())
+    .map((entry) => {
+      const artistOverlap = entry.artistKey
+        ? (artistSeeds.get(entry.artistKey)?.size ?? 1)
+        : 1;
+      const score =
+        entry.seedIndices.size * 5 + artistOverlap * 2.2 + entry.rankScore;
+      return { ...entry, score };
+    })
+    .sort((a, b) => b.score - a.score || a.order - b.order);
+
+  const out: Track[] = [];
+  const chosen = new Set<string>();
+  const artistCount = new Map<string, number>();
+
+  const fill = (cap: number) => {
+    for (const item of ranked) {
+      if (out.length >= limit) break;
+      if (chosen.has(item.track.sourceId)) continue;
+      if (item.artistKey) {
+        const count = artistCount.get(item.artistKey) ?? 0;
+        if (count >= cap) continue;
+        artistCount.set(item.artistKey, count + 1);
+      }
+      chosen.add(item.track.sourceId);
+      out.push(item.track);
+    }
+  };
+
+  fill(2);
+  if (out.length < limit) fill(limit);
+  return out;
+}
+
 export type AudioQuality = "low" | "normal" | "high" | "hifi";
 
 export const AUDIO_QUALITIES: readonly AudioQuality[] = ["low", "normal", "high", "hifi"];
@@ -466,4 +670,43 @@ export function selectAudioFormatByQuality<T extends AudioFormatCandidate>(
     }
   }
   return bestHigh ?? sorted[sorted.length - 1] ?? null;
+}
+
+export type SeasonalTheme = "off" | "auto" | "winter" | "summer";
+export type ActiveSeason = "winter" | "summer" | null;
+
+export function normalizeSeasonalTheme(
+  value: unknown,
+  fallback: SeasonalTheme = "off",
+): SeasonalTheme {
+  if (value === "off" || value === "auto" || value === "winter" || value === "summer") {
+    return value;
+  }
+  return fallback;
+}
+
+export function resolveActiveSeason(setting: SeasonalTheme, now = new Date()): ActiveSeason {
+  if (setting === "off") return null;
+  if (setting === "winter" || setting === "summer") return setting;
+  const month = now.getMonth();
+  // shortcut: two-season calendar split (Apr-Sep summer, Oct-Mar winter), upgrade when spring/autumn land
+  return month >= 3 && month <= 8 ? "summer" : "winter";
+}
+
+export function parseProfileSubtitle(raw?: string): { handle?: string; subtitle?: string } {
+  if (!raw) return {};
+  const cleaned = raw
+    .replace(/^profile(?:\s*[•·-]\s*)?/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned || /^0(?:\s+subscribers?)?$/i.test(cleaned)) {
+    return {};
+  }
+  const handleMatch = cleaned.match(/@[\w.-]+/);
+  const handle = handleMatch?.[0];
+  const subtitle = /^\d+(?:\.\d+)?[KMB]?$/i.test(cleaned) ? `${cleaned} subscribers` : cleaned;
+  return {
+    ...(handle ? { handle } : {}),
+    subtitle,
+  };
 }

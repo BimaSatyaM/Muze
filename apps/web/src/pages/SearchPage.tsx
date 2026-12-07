@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import type { ProfileSummary } from "@muze/core";
 import { getBrowseCovers, prepareTrack, searchCatalog } from "../lib/api.ts";
 import { handleCoverError } from "../lib/cover.ts";
 import { ChevronDownIcon, CloseIcon, PlayIcon, SearchIcon } from "../components/Icons.tsx";
@@ -8,6 +9,34 @@ import { SearchBar } from "../components/SearchBar.tsx";
 import { SearchResultsSkeleton } from "../components/Skeletons.tsx";
 import { TrackRow } from "../components/TrackRow.tsx";
 import { usePlayerStore } from "../store/player.ts";
+
+type SearchFilter = "all" | "songs" | "playlists" | "people" | "artists" | "albums";
+
+function ProfileAvatar({ profile }: { profile: ProfileSummary }) {
+  const [failed, setFailed] = useState(false);
+  const initial = profile.name.trim().charAt(0).toUpperCase() || "U";
+  if (!profile.thumbnailUrl || failed) {
+    return (
+      <div
+        aria-hidden="true"
+        className="muze-cover-edge flex aspect-square w-full items-center justify-center rounded-full bg-[var(--bg-panel)] text-2xl font-bold text-[var(--text-secondary)] transition-transform duration-150 group-hover:scale-[1.02]"
+      >
+        {initial}
+      </div>
+    );
+  }
+  return (
+    <img
+      src={profile.thumbnailUrl}
+      alt={profile.name}
+      width={240}
+      height={240}
+      loading="lazy"
+      onError={() => setFailed(true)}
+      className="muze-cover-edge aspect-square w-full rounded-full object-cover transition-transform duration-150 group-hover:scale-[1.02]"
+    />
+  );
+}
 
 const BROWSE_MOODS = [
   {
@@ -61,6 +90,7 @@ export function SearchPage() {
   const [input, setInput] = useState(initialQuery);
   const [submitted, setSubmitted] = useState(initialQuery);
   const [showMoreSongs, setShowMoreSongs] = useState(false);
+  const [filter, setFilter] = useState<SearchFilter>("all");
 
   const lastUrlQueryRef = useRef(initialQuery);
 
@@ -107,11 +137,29 @@ export function SearchPage() {
   const tracks = activeResults?.tracks ?? [];
   const artists = activeResults?.artists ?? [];
   const albums = activeResults?.albums ?? [];
+  const playlists = activeResults?.playlists ?? [];
+  const profiles = activeResults?.profiles ?? [];
   const topTrack = tracks[0] ?? null;
-  const hasAnyResults = tracks.length > 0 || artists.length > 0 || albums.length > 0;
+  const hasAnyResults =
+    tracks.length > 0 ||
+    playlists.length > 0 ||
+    profiles.length > 0 ||
+    artists.length > 0 ||
+    albums.length > 0;
+
+  const filterTabs: Array<{ id: SearchFilter; label: string; count?: number }> = [
+    { id: "all", label: "All" },
+    ...(tracks.length > 0 ? [{ id: "songs" as const, label: "Songs", count: tracks.length }] : []),
+    ...(playlists.length > 0 ? [{ id: "playlists" as const, label: "Playlists", count: playlists.length }] : []),
+    ...(profiles.length > 0 ? [{ id: "people" as const, label: "People", count: profiles.length }] : []),
+    ...(artists.length > 0 ? [{ id: "artists" as const, label: "Artists", count: artists.length }] : []),
+    ...(albums.length > 0 ? [{ id: "albums" as const, label: "Albums", count: albums.length }] : []),
+  ];
+  const activeFilter: SearchFilter = filterTabs.some((t) => t.id === filter) ? filter : "all";
 
   useEffect(() => {
     setShowMoreSongs(false);
+    setFilter("all");
   }, [submitted]);
 
   useEffect(() => {
@@ -139,6 +187,7 @@ export function SearchPage() {
             lastUrlQueryRef.current = "";
             setSearchParams({}, { replace: true });
           }}
+          placeholder="Search songs, playlists, artists, or people..."
           autoFocus
           className="max-w-lg"
         />
@@ -162,8 +211,51 @@ export function SearchPage() {
         <div
           className={`flex flex-col gap-8 ${isPlaceholderData && isFetching ? "opacity-65 transition-opacity" : ""}`}
         >
+          {filterTabs.length > 2 && (
+            <nav aria-label="Filter search results" className="flex flex-wrap items-center gap-6">
+              {filterTabs.map((tab) => {
+                const selected = activeFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setFilter(tab.id)}
+                    aria-current={selected ? "page" : undefined}
+                    className={`inline-flex items-baseline gap-1.5 border-b-2 pb-1.5 text-sm font-semibold transition-colors ${
+                      selected
+                        ? "border-[var(--primary)] text-[var(--primary)]"
+                        : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    {tab.count !== undefined && (
+                      <span className="text-xs font-semibold tabular-nums opacity-60">
+                        {tab.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          )}
 
-      {tracks.length > 0 && topTrack && (
+          {activeFilter === "songs" && tracks.length > 0 && (
+            <section className="flex flex-col gap-3">
+              <div className="flex items-baseline gap-2.5">
+                <h2 className="text-[18px] font-bold tracking-[-0.02em]">Songs</h2>
+                <span className="text-xs font-medium tabular-nums text-[var(--text-secondary)]">
+                  {tracks.length}
+                </span>
+              </div>
+              <div className="flex flex-col gap-0.5">
+                {tracks.map((track, idx) => (
+                  <TrackRow key={track.id} track={track} index={idx} queue={tracks} />
+                ))}
+              </div>
+            </section>
+          )}
+
+      {activeFilter === "all" && tracks.length > 0 && topTrack && (
         <section className="grid grid-cols-1 items-start gap-8 lg:grid-cols-[310px_1fr]">
           <div className="flex flex-col gap-3">
             <h2 className="text-sm font-semibold text-[var(--text-primary)]">Top result</h2>
@@ -253,11 +345,125 @@ export function SearchPage() {
         </section>
       )}
 
-      {artists.length > 0 && (
+      {(activeFilter === "all" || activeFilter === "playlists") && playlists.length > 0 && (
         <section className="flex flex-col gap-4">
-          <h2 className="text-[18px] font-bold tracking-[-0.02em]">Artists</h2>
+          <div className="flex items-baseline justify-between">
+            <div className="flex items-baseline gap-2.5">
+              <h2 className="text-[18px] font-bold tracking-[-0.02em]">Playlists</h2>
+              <span className="text-xs font-medium tabular-nums text-[var(--text-secondary)]">
+                {playlists.length}
+              </span>
+            </div>
+            {activeFilter === "all" && playlists.length > 6 && (
+              <button
+                type="button"
+                onClick={() => setFilter("playlists")}
+                className="text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+              >
+                View all
+              </button>
+            )}
+          </div>
           <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
-            {artists.map((artist) => (
+            {(activeFilter === "playlists" ? playlists : playlists.slice(0, 6)).map((pl) => (
+              <Link
+                key={pl.id}
+                to={`/playlist/${encodeURIComponent(pl.id)}`}
+                state={pl.author ? { author: pl.author, authorId: pl.authorId } : undefined}
+                className="group text-left"
+              >
+                {pl.thumbnailUrl ? (
+                  <img
+                    src={pl.thumbnailUrl}
+                    alt={pl.title}
+                    width={240}
+                    height={240}
+                    loading="lazy"
+                    onError={handleCoverError}
+                    className="muze-cover-edge aspect-square w-full rounded-md object-cover transition-transform duration-150 group-hover:scale-[1.02]"
+                  />
+                ) : (
+                  <div className="muze-cover-edge aspect-square w-full rounded-md bg-[var(--bg-panel)]" aria-hidden="true" />
+                )}
+                <div className="mt-2.5 line-clamp-2 text-sm font-semibold leading-snug text-[var(--text-primary)]">
+                  {pl.title}
+                </div>
+                {pl.subtitle && (
+                  <div className="mt-0.5 truncate text-[13px] text-[var(--text-secondary)]">
+                    {pl.subtitle}
+                  </div>
+                )}
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {(activeFilter === "all" || activeFilter === "people") && profiles.length > 0 && (
+        <section className="flex flex-col gap-4">
+          <div className="flex items-baseline justify-between">
+            <div className="flex items-baseline gap-2.5">
+              <h2 className="text-[18px] font-bold tracking-[-0.02em]">People</h2>
+              <span className="text-xs font-medium tabular-nums text-[var(--text-secondary)]">
+                {profiles.length}
+              </span>
+            </div>
+            {activeFilter === "all" && profiles.length > 6 && (
+              <button
+                type="button"
+                onClick={() => setFilter("people")}
+                className="text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+              >
+                View all
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
+            {(activeFilter === "people" ? profiles : profiles.slice(0, 6)).map((profile) => {
+              const sub = profile.subtitle ?? profile.handle;
+              return (
+                <Link
+                  key={profile.id}
+                  to={`/profile/${encodeURIComponent(profile.id)}`}
+                  className="group text-left"
+                >
+                  <ProfileAvatar profile={profile} />
+                  <div className="mt-2.5 truncate text-sm font-semibold text-[var(--text-primary)]">
+                    {profile.name}
+                  </div>
+                  {sub && (
+                    <div className="truncate text-[13px] text-[var(--text-secondary)]">
+                      {sub}
+                    </div>
+                  )}
+                </Link>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {(activeFilter === "all" || activeFilter === "artists") && artists.length > 0 && (
+        <section className="flex flex-col gap-4">
+          <div className="flex items-baseline justify-between">
+            <div className="flex items-baseline gap-2.5">
+              <h2 className="text-[18px] font-bold tracking-[-0.02em]">Artists</h2>
+              <span className="text-xs font-medium tabular-nums text-[var(--text-secondary)]">
+                {artists.length}
+              </span>
+            </div>
+            {activeFilter === "all" && artists.length > 6 && (
+              <button
+                type="button"
+                onClick={() => setFilter("artists")}
+                className="text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+              >
+                View all
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
+            {(activeFilter === "artists" ? artists : artists.slice(0, 6)).map((artist) => (
               <Link
                 key={artist.id}
                 to={`/artist/${encodeURIComponent(artist.id)}`}
@@ -290,11 +496,27 @@ export function SearchPage() {
         </section>
       )}
 
-      {albums.length > 0 && (
+      {(activeFilter === "all" || activeFilter === "albums") && albums.length > 0 && (
         <section className="flex flex-col gap-4">
-          <h2 className="text-[18px] font-bold tracking-[-0.02em]">Albums</h2>
+          <div className="flex items-baseline justify-between">
+            <div className="flex items-baseline gap-2.5">
+              <h2 className="text-[18px] font-bold tracking-[-0.02em]">Albums</h2>
+              <span className="text-xs font-medium tabular-nums text-[var(--text-secondary)]">
+                {albums.length}
+              </span>
+            </div>
+            {activeFilter === "all" && albums.length > 6 && (
+              <button
+                type="button"
+                onClick={() => setFilter("albums")}
+                className="text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+              >
+                View all
+              </button>
+            )}
+          </div>
           <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
-            {albums.map((album) => (
+            {(activeFilter === "albums" ? albums : albums.slice(0, 6)).map((album) => (
               <Link
                 key={album.id}
                 to={`/album/${encodeURIComponent(album.id)}`}

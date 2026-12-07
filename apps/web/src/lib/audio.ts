@@ -57,6 +57,10 @@ class AudioEngine {
   private radioSeedId: string | null = null;
   private pendingSeekSec = 0;
   private lastSavedAt = 0;
+  private retryCount = 0;
+  private stallTimer: number | null = null;
+  private lastAdvancingSec = -1;
+  private lastAdvanceAt = 0;
 
   constructor() {
     this.audio.preload = "auto";
@@ -77,6 +81,7 @@ class AudioEngine {
     this.audio.addEventListener(
       "canplay",
       () => {
+        this.clearStallTimer();
         this.applyPendingSeek();
         usePlayerStore.getState().setLoading(false);
       },
@@ -86,6 +91,9 @@ class AudioEngine {
     this.audio.addEventListener(
       "playing",
       () => {
+        this.clearStallTimer();
+        this.lastAdvancingSec = this.audio.currentTime || 0;
+        this.lastAdvanceAt = performance.now();
         usePlayerStore.getState().setPlaying(true);
         usePlayerStore.getState().setLoading(false);
         if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
@@ -97,8 +105,28 @@ class AudioEngine {
     );
 
     this.audio.addEventListener(
+      "waiting",
+      () => {
+        if (!this.loadedId || this.audio.paused || !usePlayerStore.getState().isPlaying) return;
+        usePlayerStore.getState().setLoading(true);
+        this.armStallRecovery();
+      },
+      { signal },
+    );
+
+    this.audio.addEventListener(
+      "stalled",
+      () => {
+        if (!this.loadedId || this.audio.paused || !usePlayerStore.getState().isPlaying) return;
+        this.armStallRecovery();
+      },
+      { signal },
+    );
+
+    this.audio.addEventListener(
       "pause",
       () => {
+        this.clearStallTimer();
         usePlayerStore.getState().setPlaying(false);
         if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
         this.stopLoop();
@@ -131,6 +159,10 @@ class AudioEngine {
       "error",
       () => {
         if (!this.loadedId) return;
+        if (usePlayerStore.getState().isPlaying && this.retryCount < 2) {
+          this.recoverFromStall();
+          return;
+        }
         usePlayerStore.getState().setError("Unable to stream this track right now.");
       },
       { signal },
@@ -146,10 +178,20 @@ class AudioEngine {
         }
         if (!this.audio.paused) {
           const now = performance.now();
+          const cur = this.audio.currentTime || 0;
+          if (Math.abs(cur - this.lastAdvancingSec) > 0.04) {
+            this.lastAdvancingSec = cur;
+            this.lastAdvanceAt = now;
+            if (this.retryCount > 0) this.retryCount = 0;
+            this.clearStallTimer();
+            if (usePlayerStore.getState().isLoading) {
+              usePlayerStore.getState().setLoading(false);
+            }
+          }
           if (now - this.lastSavedAt >= 2000) {
             this.lastSavedAt = now;
             const track = usePlayerStore.getState().currentTrack;
-            if (track) savePosition(track.id, this.audio.currentTime || 0);
+            if (track) savePosition(track.id, cur);
           }
         }
       },
@@ -260,15 +302,58 @@ class AudioEngine {
     this.bindMediaSession();
 
     const initial = usePlayerStore.getState();
-    if (initial.currentTrack && !initial.isPlaying) {
-      this.pendingSeekSec = readSavedPosition(
+    if (initial.currentTrack) {
+      const savedPos = readSavedPosition(
         initial.currentTrack.id,
         initial.currentTrack.durationSec,
       );
-      this.smoothSec = this.pendingSeekSec;
-      this.updateMediaSession();
-      prepareTrack(initial.currentTrack.sourceId);
+      if (initial.isPlaying) {
+        this.updateMediaSession();
+        this.loadAndPlay(initial.currentTrack.sourceId, savedPos);
+        const nextUp = initial.queue[initial.queueIndex + 1];
+        if (nextUp) prepareTrack(nextUp.sourceId);
+        this.fillRadioIfNeeded();
+      } else {
+        this.pendingSeekSec = savedPos;
+        this.smoothSec = savedPos;
+        this.updateMediaSession();
+        prepareTrack(initial.currentTrack.sourceId);
+      }
     }
+  }
+
+  private clearStallTimer(): void {
+    if (this.stallTimer !== null) {
+      window.clearTimeout(this.stallTimer);
+      this.stallTimer = null;
+    }
+  }
+
+  private armStallRecovery(): void {
+    if (this.stallTimer !== null) return;
+    const snapshotSec = this.audio.currentTime || 0;
+    this.stallTimer = window.setTimeout(() => {
+      this.stallTimer = null;
+      if (!this.loadedId || this.audio.paused || !usePlayerStore.getState().isPlaying) return;
+      if (Math.abs((this.audio.currentTime || 0) - snapshotSec) < 0.05) {
+        this.recoverFromStall();
+      }
+    }, 4000);
+  }
+
+  private recoverFromStall(): void {
+    this.clearStallTimer();
+    const state = usePlayerStore.getState();
+    const track = state.currentTrack;
+    if (!track || !this.loadedId || this.loadedId !== track.sourceId) return;
+    if (this.retryCount >= 2) {
+      state.setError("Unable to stream this track right now.");
+      return;
+    }
+    this.retryCount += 1;
+    const resumeSec = Math.max(0, this.getCurrentTime());
+    state.setLoading(true);
+    this.loadAndPlay(track.sourceId, resumeSec, this.retryCount);
   }
 
   private fillRadioIfNeeded(): void {
@@ -301,15 +386,27 @@ class AudioEngine {
     this.lastTickTime = performance.now();
   }
 
-  private loadAndPlay(sourceId: string, startSec = 0): void {
+  private loadAndPlay(sourceId: string, startSec = 0, refreshAttempt = 0): void {
+    this.clearStallTimer();
+    if (refreshAttempt === 0) {
+      this.retryCount = 0;
+    }
     this.audio.pause();
     this.loadedId = sourceId;
     this.pendingSeekSec = startSec;
-    this.audio.src = getStreamUrl(sourceId, usePlayerStore.getState().audioQuality);
+    this.lastAdvancingSec = startSec;
+    this.lastAdvanceAt = performance.now();
+    this.audio.src = getStreamUrl(
+      sourceId,
+      usePlayerStore.getState().audioQuality,
+      refreshAttempt,
+    );
     this.smoothSec = startSec;
     this.lastTickTime = performance.now();
     this.emit(startSec);
+    this.armStallRecovery();
     void this.audio.play().catch(() => {
+      this.clearStallTimer();
       usePlayerStore.getState().setPlaying(false);
       usePlayerStore.getState().setLoading(false);
     });
@@ -377,6 +474,18 @@ class AudioEngine {
         const dt = Math.min(0.05, Math.max(0, (now - this.lastTickTime) / 1000));
         this.lastTickTime = now;
         const audioSec = this.audio.currentTime || 0;
+        if (Math.abs(audioSec - this.lastAdvancingSec) > 0.03) {
+          this.lastAdvancingSec = audioSec;
+          this.lastAdvanceAt = now;
+        } else if (
+          !this.audio.ended &&
+          usePlayerStore.getState().isPlaying &&
+          this.lastAdvanceAt > 0 &&
+          now - this.lastAdvanceAt > 4200 &&
+          this.stallTimer === null
+        ) {
+          this.recoverFromStall();
+        }
         const predicted = this.smoothSec + dt * (this.audio.playbackRate || 1);
         // Smooth sub-frame clock eliminates HTML5 audio.currentTime 20-50ms stair-stepping
         this.smoothSec =
@@ -412,16 +521,26 @@ class AudioEngine {
     return this.audio.paused ? (this.audio.currentTime || 0) : this.smoothSec;
   }
 
+  getDuration(): number {
+    return Number.isFinite(this.audio.duration) && this.audio.duration > 0 ? this.audio.duration : 0;
+  }
+
   seek(seconds: number): void {
     if (!Number.isFinite(seconds)) return;
     if (!this.loadedId) {
-      const track = usePlayerStore.getState().currentTrack;
+      const state = usePlayerStore.getState();
+      const track = state.currentTrack;
       if (!track) return;
       const maxDuration = track.durationSec > 0 ? track.durationSec : seconds;
       const clamped = Math.min(maxDuration, Math.max(0, seconds));
+      savePosition(track.id, clamped);
+      if (state.isPlaying) {
+        state.setLoading(true);
+        this.loadAndPlay(track.sourceId, clamped);
+        return;
+      }
       this.pendingSeekSec = clamped;
       this.smoothSec = clamped;
-      savePosition(track.id, clamped);
       this.emit(clamped);
       return;
     }
@@ -454,6 +573,11 @@ class AudioEngine {
 
   // Tear down media element on Vite HMR while keeping shared UI listeners attached
   destroy(): void {
+    const track = usePlayerStore.getState().currentTrack;
+    if (track && this.loadedId === track.sourceId) {
+      savePosition(track.id, this.getCurrentTime());
+    }
+    this.clearStallTimer();
     this.stopLoop();
     this.unsubStore();
     this.ac.abort();

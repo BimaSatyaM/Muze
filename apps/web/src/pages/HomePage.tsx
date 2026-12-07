@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { formatTime, type RemotePlaylistSummary, type Track } from "@muze/core";
 import {
   ChevronLeftIcon,
@@ -9,6 +9,7 @@ import {
   HeartIcon,
   PauseIcon,
   PlayIcon,
+  RefreshIcon,
 } from "../components/Icons.tsx";
 import { AddToPlaylistButton } from "../components/AddToPlaylistButton.tsx";
 import { PlaylistCover } from "../components/PlaylistCover.tsx";
@@ -43,6 +44,7 @@ interface HomeShelfProps {
   canExpand?: boolean;
   expanded?: boolean;
   onToggleExpand?: () => void;
+  headerAction?: ReactNode;
   children: ReactNode;
 }
 
@@ -53,6 +55,7 @@ function HomeShelf({
   canExpand = false,
   expanded = false,
   onToggleExpand,
+  headerAction,
   children,
 }: HomeShelfProps) {
   const railRef = useRef<HTMLDivElement>(null);
@@ -80,7 +83,8 @@ function HomeShelf({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-3">
+        <div className="flex shrink-0 items-center gap-4">
+          {headerAction}
           {scrollMode === "rail" && !expanded && (
             <div className="hidden items-center gap-1 sm:flex">
               <button
@@ -296,6 +300,8 @@ export function HomePage() {
   const playQueue = usePlayerStore((s) => s.playQueue);
   const togglePlay = usePlayerStore((s) => s.togglePlay);
   const addRecentSearch = usePlayerStore((s) => s.addRecentSearch);
+  const forYouSnapshot = usePlayerStore((s) => s.forYouSnapshot);
+  const refreshForYouSnapshot = usePlayerStore((s) => s.refreshForYouSnapshot);
 
   const [homeSearch, setHomeSearch] = useState("");
   const [expandedSection, setExpandedSection] = useState<string | null>(null);
@@ -303,15 +309,16 @@ export function HomePage() {
 
   const featured = currentTrack ?? recentlyPlayed[0] ?? likedTracks[0] ?? null;
 
-  const seedIds = useMemo(() => {
-    const out: string[] = [];
-    for (const track of [...recentlyPlayed, ...likedTracks]) {
-      if (!track.sourceId || out.includes(track.sourceId)) continue;
-      out.push(track.sourceId);
-      if (out.length >= 3) break;
-    }
-    return out;
-  }, [recentlyPlayed, likedTracks]);
+  useEffect(() => {
+    refreshForYouSnapshot();
+    const timer = window.setInterval(() => {
+      refreshForYouSnapshot();
+    }, 5 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [refreshForYouSnapshot]);
+
+  const seedIds = forYouSnapshot?.seeds ?? [];
+  const excludeIds = forYouSnapshot?.exclude ?? [];
 
   const artistMixes = useMemo(() => {
     const byArtist = new Map<string, { artist: string; track: Track }>();
@@ -334,11 +341,17 @@ export function HomePage() {
   });
 
   const seedKey = seedIds.join(",");
-  const { data: forYouTracks = [], isLoading: forYouLoading } = useQuery({
-    queryKey: ["home-for-you", seedKey],
-    queryFn: () => getForYouTracks(seedIds),
+  const excludeKey = excludeIds.join(",");
+  const {
+    data: forYouTracks = [],
+    isLoading: forYouLoading,
+    isFetching: forYouFetching,
+  } = useQuery({
+    queryKey: ["home-for-you", seedKey, excludeKey],
+    queryFn: () => getForYouTracks(seedIds, excludeIds),
     enabled: seedIds.length > 0,
-    staleTime: 1000 * 60 * 15,
+    staleTime: 1000 * 60 * 30,
+    placeholderData: keepPreviousData,
   });
 
   useEffect(() => {
@@ -853,6 +866,25 @@ export function HomePage() {
             canExpand={personalizedTracks.length > 8}
             expanded={expandedSection === "for-you"}
             onToggleExpand={() => toggleSection("for-you")}
+            headerAction={
+              seedIds.length > 0 && forYouTracks.length > 0 ? (
+                <button
+                  type="button"
+                  disabled={forYouFetching}
+                  onClick={() =>
+                    refreshForYouSnapshot(
+                      true,
+                      visiblePersonalized.map((t) => t.sourceId),
+                    )
+                  }
+                  aria-label="Refresh Trending for you"
+                  className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] disabled:opacity-50"
+                >
+                  <RefreshIcon className={`h-3.5 w-3.5 ${forYouFetching ? "animate-spin" : ""}`} />
+                  <span>Refresh</span>
+                </button>
+              ) : undefined
+            }
           >
             <div className="grid grid-cols-1 gap-x-6 gap-y-1 xl:grid-cols-2">
               {visiblePersonalized.map((track) => (

@@ -1,11 +1,15 @@
-import { useEffect, useRef } from "react";
+import { lazy, Suspense, useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { formatTime } from "@muze/core";
 import { warmTrackMusicVideo } from "../lib/api.ts";
 import { audioEngine } from "../lib/audio.ts";
 import { handleCoverError } from "../lib/cover.ts";
-import { usePlayerStore } from "../store/player.ts";
+import { resolveActiveSeason, usePlayerStore } from "../store/player.ts";
 import { AddToPlaylistButton } from "./AddToPlaylistButton.tsx";
+
+const DockSeasonalPatches = lazy(() =>
+  import("./SeasonalEffects.tsx").then((m) => ({ default: m.DockSeasonalPatches })),
+);
 import {
   FullscreenIcon,
   HeadphonesLyricsIcon,
@@ -31,6 +35,8 @@ export function PlayerDock() {
   const repeat = usePlayerStore((s) => s.repeat);
   const nowPlayingOpen = usePlayerStore((s) => s.nowPlayingOpen);
   const fullscreenLyricsOpen = usePlayerStore((s) => s.fullscreenLyricsOpen);
+  const seasonalTheme = usePlayerStore((s) => s.seasonalTheme);
+  const activeSeason = resolveActiveSeason(seasonalTheme);
   const isLiked = usePlayerStore((s) =>
     s.currentTrack ? s.likedTracks.some((t) => t.id === s.currentTrack?.id) : false,
   );
@@ -120,7 +126,12 @@ export function PlayerDock() {
         fullscreenLyricsOpen ? "muze-glass-fullscreen" : ""
       }`}
     >
-      <div className="relative flex min-w-0 items-center gap-3.5">
+      {activeSeason && (
+        <Suspense fallback={null}>
+          <DockSeasonalPatches season={activeSeason} />
+        </Suspense>
+      )}
+      <div className="relative z-10 flex min-w-0 items-center gap-3.5">
         {currentTrack ? (
           <>
             <button
@@ -169,7 +180,7 @@ export function PlayerDock() {
         )}
       </div>
 
-      <div className="relative flex flex-col items-center gap-2">
+      <div className="relative z-10 flex flex-col items-center gap-2">
         <div className="flex items-center gap-5 text-[var(--text-secondary)]">
           <button
             type="button"
@@ -279,7 +290,7 @@ export function PlayerDock() {
         </div>
       </div>
 
-      <div className="relative hidden items-center justify-end gap-4 text-[var(--text-secondary)] md:flex">
+      <div className="relative z-10 hidden items-center justify-end gap-4 text-[var(--text-secondary)] md:flex">
         <button
           type="button"
           onClick={handleOpenNowPlaying}

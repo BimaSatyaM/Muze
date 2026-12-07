@@ -18,6 +18,11 @@ const ImmersiveFullscreenView = lazy(() =>
     default: m.ImmersiveFullscreenView,
   })),
 );
+const SeasonalEffectsLayer = lazy(() =>
+  import("./components/SeasonalEffects.tsx").then((m) => ({
+    default: m.SeasonalEffectsLayer,
+  })),
+);
 const AlbumPage = lazy(() => import("./pages/AlbumPage.tsx").then((m) => ({ default: m.AlbumPage })));
 const ArtistPage = lazy(() => import("./pages/ArtistPage.tsx").then((m) => ({ default: m.ArtistPage })));
 const LibraryPage = lazy(() =>
@@ -25,6 +30,9 @@ const LibraryPage = lazy(() =>
 );
 const PlaylistPage = lazy(() =>
   import("./pages/PlaylistPage.tsx").then((m) => ({ default: m.PlaylistPage })),
+);
+const ProfilePage = lazy(() =>
+  import("./pages/ProfilePage.tsx").then((m) => ({ default: m.ProfilePage })),
 );
 const SearchPage = lazy(() => import("./pages/SearchPage.tsx").then((m) => ({ default: m.SearchPage })));
 const SettingsPage = lazy(() =>
@@ -107,6 +115,7 @@ function Shell() {
   const navigate = useNavigate();
   const palette = usePlayerStore((s) => s.palette);
   const theme = usePlayerStore((s) => s.theme);
+  const seasonalTheme = usePlayerStore((s) => s.seasonalTheme);
   const reduceGlass = usePlayerStore((s) => s.reduceGlass);
   const nowPlayingOpen = usePlayerStore((s) => s.nowPlayingOpen);
   const toggleNowPlaying = usePlayerStore((s) => s.toggleNowPlaying);
@@ -304,6 +313,7 @@ function Shell() {
                   <Route path="/album/:id" element={<AlbumPage />} />
                   <Route path="/artist/:id" element={<ArtistPage />} />
                   <Route path="/playlist/:id" element={<PlaylistPage />} />
+                  <Route path="/profile/:id" element={<ProfilePage />} />
                   <Route path="/now-playing" element={<Navigate to="/" replace />} />
                   <Route path="/settings" element={<SettingsPage />} />
                 </Routes>
@@ -318,6 +328,11 @@ function Shell() {
             </Suspense>
           )}
           <PlayerDock />
+          {seasonalTheme !== "off" && (
+            <Suspense fallback={null}>
+              <SeasonalEffectsLayer />
+            </Suspense>
+          )}
         </>
       )}
     </div>

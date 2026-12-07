@@ -3,14 +3,20 @@ import { persist } from "zustand/middleware";
 import {
   DEFAULT_AUDIO_QUALITY,
   normalizeAudioQuality,
+  normalizeSeasonalTheme,
+  primaryArtistKey,
   requiresYtMusicAccount,
+  resolveActiveSeason,
+  selectTasteSeeds,
   upgradeThumbnailUrl,
+  type ActiveSeason,
   type AudioQuality,
   type Playlist,
+  type SeasonalTheme,
   type Track,
 } from "@muze/core";
 
-export type { AudioQuality };
+export { resolveActiveSeason, type ActiveSeason, type AudioQuality, type SeasonalTheme };
 
 export type RepeatMode = "off" | "all" | "one";
 export type ThemeMode = "dark" | "light";
@@ -48,6 +54,13 @@ export interface RecentCollection {
   albumId?: string;
 }
 
+export interface ForYouSnapshot {
+  seeds: string[];
+  exclude: string[];
+  updatedAt: number;
+  refreshCount?: number;
+}
+
 interface PlayerState {
   queue: Track[];
   queueIndex: number;
@@ -69,8 +82,12 @@ interface PlayerState {
   recentCollections: RecentCollection[];
   playlists: Playlist[];
   recentSearches: string[];
+  trackPlayCounts: Record<string, number>;
+  artistPlayCounts: Record<string, number>;
+  forYouSnapshot: ForYouSnapshot | null;
   palette: PaletteFamily;
   theme: ThemeMode;
+  seasonalTheme: SeasonalTheme;
   reduceGlass: boolean;
   fullscreenBgMode: FullscreenBgMode;
   audioQuality: AudioQuality;
@@ -111,8 +128,10 @@ interface PlayerState {
   removeRecentSearch: (query: string) => void;
   clearRecentSearches: () => void;
   clearRecentlyPlayed: () => void;
+  refreshForYouSnapshot: (force?: boolean, extraExcludeIds?: readonly string[]) => void;
   setPalette: (palette: PaletteFamily) => void;
   setTheme: (theme: ThemeMode) => void;
+  setSeasonalTheme: (seasonalTheme: SeasonalTheme) => void;
   setReduceGlass: (reduce: boolean) => void;
   setFullscreenBgMode: (mode: FullscreenBgMode) => void;
   setAudioQuality: (quality: AudioQuality) => void;
@@ -180,6 +199,98 @@ function collectionFromContext(
   return null;
 }
 
+const FOR_YOU_REFRESH_MS = 30 * 60 * 1000;
+const MAX_TRACK_COUNTS = 150;
+const MAX_ARTIST_COUNTS = 100;
+
+function bumpBoundedCount(
+  counts: Readonly<Record<string, number>>,
+  key: string,
+  maxEntries: number,
+  delta = 1,
+): Record<string, number> {
+  if (!key) return { ...counts };
+  const next: Record<string, number> = { ...counts, [key]: (counts[key] ?? 0) + delta };
+  const keys = Object.keys(next);
+  if (keys.length <= maxEntries) return next;
+  const trimmed = keys
+    .sort((a, b) => (next[b] ?? 0) - (next[a] ?? 0))
+    .slice(0, maxEntries);
+  const out: Record<string, number> = {};
+  for (const k of trimmed) {
+    out[k] = next[k]!;
+  }
+  return out;
+}
+
+function recordTastePlay(
+  trackPlayCounts: Readonly<Record<string, number>>,
+  artistPlayCounts: Readonly<Record<string, number>>,
+  track: Track,
+): { trackPlayCounts: Record<string, number>; artistPlayCounts: Record<string, number> } {
+  const nextTracks = track.sourceId
+    ? bumpBoundedCount(trackPlayCounts, track.sourceId, MAX_TRACK_COUNTS)
+    : { ...trackPlayCounts };
+  const artistKey = primaryArtistKey(track.artist);
+  const nextArtists = artistKey
+    ? bumpBoundedCount(artistPlayCounts, artistKey, MAX_ARTIST_COUNTS)
+    : { ...artistPlayCounts };
+  return { trackPlayCounts: nextTracks, artistPlayCounts: nextArtists };
+}
+
+function computeForYouSnapshot(
+  input: {
+    recentlyPlayed: readonly Track[];
+    likedTracks: readonly Track[];
+    playlists: readonly Playlist[];
+    trackPlayCounts: Readonly<Record<string, number>>;
+    artistPlayCounts: Readonly<Record<string, number>>;
+  },
+  options?: { extraExcludeIds?: readonly string[]; refreshCount?: number },
+): ForYouSnapshot | null {
+  const playlistTracks = input.playlists.flatMap((p) => p.tracks);
+  const topPool = selectTasteSeeds(
+    {
+      recentlyPlayed: input.recentlyPlayed,
+      likedTracks: input.likedTracks,
+      playlistTracks,
+      trackPlayCounts: input.trackPlayCounts,
+      artistPlayCounts: input.artistPlayCounts,
+    },
+    8,
+  );
+  if (topPool.length === 0) return null;
+
+  const step = options?.refreshCount ?? 0;
+  let seeds: string[];
+  if (step > 0 && topPool.length > 5) {
+    const anchors = topPool.slice(0, 3);
+    const rotating = topPool.slice(3);
+    const picked: string[] = [];
+    for (let i = 0; i < Math.min(2, rotating.length); i++) {
+      picked.push(rotating[(step + i) % rotating.length]!);
+    }
+    seeds = [...anchors, ...picked];
+  } else if (step > 0 && topPool.length > 1) {
+    const offset = step % topPool.length;
+    seeds = [...topPool.slice(offset), ...topPool.slice(0, offset)].slice(0, 5);
+  } else {
+    seeds = topPool.slice(0, 5);
+  }
+
+  const exclude = Array.from(
+    new Set([
+      ...seeds,
+      ...(options?.extraExcludeIds ?? []).slice(0, 8).filter(Boolean),
+      ...input.recentlyPlayed
+        .slice(0, 10)
+        .map((t) => t.sourceId)
+        .filter(Boolean),
+    ]),
+  ).slice(0, 24);
+  return { seeds, exclude, updatedAt: Date.now(), refreshCount: step };
+}
+
 function syncBrowserFullscreen(open: boolean): void {
   if (typeof document === "undefined") return;
   if (open) {
@@ -215,8 +326,12 @@ export const usePlayerStore = create<PlayerState>()(
       recentCollections: [],
       playlists: [],
       recentSearches: [],
-      palette: "terracotta",
+      trackPlayCounts: {},
+      artistPlayCounts: {},
+      forYouSnapshot: null,
+      palette: "frost",
       theme: "dark",
+      seasonalTheme: "off",
       reduceGlass: false,
       fullscreenBgMode: "video",
       audioQuality: DEFAULT_AUDIO_QUALITY,
@@ -225,6 +340,7 @@ export const usePlayerStore = create<PlayerState>()(
 
       playTrack: (rawTrack, queue, context) => {
         const track = normalizeTrack(rawTrack);
+        const state = get();
         const nextQueue = (queue && queue.length > 0 ? queue : [track]).map(normalizeTrack);
         const idx = Math.max(
           0,
@@ -232,12 +348,27 @@ export const usePlayerStore = create<PlayerState>()(
         );
         const recent = [
           track,
-          ...get().recentlyPlayed.filter((t) => t.id !== track.id),
-        ].slice(0, 30);
+          ...state.recentlyPlayed.filter((t) => t.id !== track.id),
+        ].slice(0, 50);
         const collection = collectionFromContext(context, track.thumbnailUrl);
         const recentCollections = collection
-          ? [collection, ...get().recentCollections.filter((c) => c.id !== collection.id)].slice(0, 12)
-          : get().recentCollections;
+          ? [collection, ...state.recentCollections.filter((c) => c.id !== collection.id)].slice(0, 12)
+          : state.recentCollections;
+        const { trackPlayCounts, artistPlayCounts } = recordTastePlay(
+          state.trackPlayCounts,
+          state.artistPlayCounts,
+          track,
+        );
+        const forYouSnapshot =
+          state.forYouSnapshot && state.forYouSnapshot.seeds.length > 0
+            ? state.forYouSnapshot
+            : computeForYouSnapshot({
+                recentlyPlayed: recent,
+                likedTracks: state.likedTracks,
+                playlists: state.playlists,
+                trackPlayCounts,
+                artistPlayCounts,
+              });
 
         set({
           queue: nextQueue,
@@ -249,6 +380,9 @@ export const usePlayerStore = create<PlayerState>()(
           error: null,
           recentlyPlayed: recent,
           recentCollections,
+          trackPlayCounts,
+          artistPlayCounts,
+          forYouSnapshot,
         });
       },
 
@@ -263,13 +397,18 @@ export const usePlayerStore = create<PlayerState>()(
       },
 
       playQueueIndex: (index) => {
-        const { queue, recentlyPlayed } = get();
-        const target = queue[index];
+        const state = get();
+        const target = state.queue[index];
         if (!target) return;
         const recent = [
           target,
-          ...recentlyPlayed.filter((t) => t.id !== target.id),
-        ].slice(0, 30);
+          ...state.recentlyPlayed.filter((t) => t.id !== target.id),
+        ].slice(0, 50);
+        const { trackPlayCounts, artistPlayCounts } = recordTastePlay(
+          state.trackPlayCounts,
+          state.artistPlayCounts,
+          target,
+        );
         set({
           queueIndex: index,
           currentTrack: target,
@@ -277,6 +416,8 @@ export const usePlayerStore = create<PlayerState>()(
           isLoading: true,
           error: null,
           recentlyPlayed: recent,
+          trackPlayCounts,
+          artistPlayCounts,
         });
       },
 
@@ -284,6 +425,22 @@ export const usePlayerStore = create<PlayerState>()(
         set((s) => {
           const track = normalizeTrack(rawTrack);
           if (!s.currentTrack) {
+            const recent = [track, ...s.recentlyPlayed.filter((t) => t.id !== track.id)].slice(0, 50);
+            const { trackPlayCounts, artistPlayCounts } = recordTastePlay(
+              s.trackPlayCounts,
+              s.artistPlayCounts,
+              track,
+            );
+            const forYouSnapshot =
+              s.forYouSnapshot && s.forYouSnapshot.seeds.length > 0
+                ? s.forYouSnapshot
+                : computeForYouSnapshot({
+                    recentlyPlayed: recent,
+                    likedTracks: s.likedTracks,
+                    playlists: s.playlists,
+                    trackPlayCounts,
+                    artistPlayCounts,
+                  });
             return {
               queue: [track],
               queueIndex: 0,
@@ -291,7 +448,10 @@ export const usePlayerStore = create<PlayerState>()(
               isPlaying: true,
               isLoading: true,
               error: null,
-              recentlyPlayed: [track, ...s.recentlyPlayed.filter((t) => t.id !== track.id)].slice(0, 30),
+              recentlyPlayed: recent,
+              trackPlayCounts,
+              artistPlayCounts,
+              forYouSnapshot,
             };
           }
           const alreadyInQueue = s.queue.some((t, idx) => idx >= s.queueIndex && t.id === track.id);
@@ -395,10 +555,16 @@ export const usePlayerStore = create<PlayerState>()(
 
         const next = queue[nextIdx];
         if (!next) return;
+        const state = get();
         const recent = [
           next,
-          ...get().recentlyPlayed.filter((t) => t.id !== next.id),
-        ].slice(0, 30);
+          ...state.recentlyPlayed.filter((t) => t.id !== next.id),
+        ].slice(0, 50);
+        const { trackPlayCounts, artistPlayCounts } = recordTastePlay(
+          state.trackPlayCounts,
+          state.artistPlayCounts,
+          next,
+        );
         set({
           queueIndex: nextIdx,
           currentTrack: next,
@@ -406,6 +572,8 @@ export const usePlayerStore = create<PlayerState>()(
           isLoading: true,
           error: null,
           recentlyPlayed: recent,
+          trackPlayCounts,
+          artistPlayCounts,
         });
       },
 
@@ -449,11 +617,20 @@ export const usePlayerStore = create<PlayerState>()(
         set((s) => {
           const track = normalizeTrack(rawTrack);
           const exists = s.likedTracks.some((t) => t.id === track.id);
-          return {
-            likedTracks: exists
-              ? s.likedTracks.filter((t) => t.id !== track.id)
-              : [track, ...s.likedTracks],
-          };
+          const likedTracks = exists
+            ? s.likedTracks.filter((t) => t.id !== track.id)
+            : [track, ...s.likedTracks];
+          const forYouSnapshot =
+            s.forYouSnapshot && s.forYouSnapshot.seeds.length > 0
+              ? s.forYouSnapshot
+              : computeForYouSnapshot({
+                  recentlyPlayed: s.recentlyPlayed,
+                  likedTracks,
+                  playlists: s.playlists,
+                  trackPlayCounts: s.trackPlayCounts,
+                  artistPlayCounts: s.artistPlayCounts,
+                });
+          return { likedTracks, forYouSnapshot };
         }),
 
       createPlaylist: (name) => {
@@ -553,8 +730,45 @@ export const usePlayerStore = create<PlayerState>()(
       clearRecentSearches: () => set({ recentSearches: [] }),
       clearRecentlyPlayed: () => set({ recentlyPlayed: [] }),
 
+      refreshForYouSnapshot: (force = false, extraExcludeIds) => {
+        const s = get();
+        if (!force && s.isPlaying && s.queueContext?.name === "Trending for you") {
+          return;
+        }
+        if (
+          !force &&
+          s.forYouSnapshot &&
+          s.forYouSnapshot.seeds.length > 0 &&
+          Date.now() - s.forYouSnapshot.updatedAt < FOR_YOU_REFRESH_MS
+        ) {
+          return;
+        }
+        const nextCount = force ? (s.forYouSnapshot?.refreshCount ?? 0) + 1 : 0;
+        const next = computeForYouSnapshot(
+          {
+            recentlyPlayed: s.recentlyPlayed,
+            likedTracks: s.likedTracks,
+            playlists: s.playlists,
+            trackPlayCounts: s.trackPlayCounts,
+            artistPlayCounts: s.artistPlayCounts,
+          },
+          { extraExcludeIds, refreshCount: nextCount },
+        );
+        if (next) {
+          set({ forYouSnapshot: next });
+        }
+      },
+
       setPalette: (palette) => set({ palette }),
       setTheme: (theme) => set({ theme }),
+      setSeasonalTheme: (seasonalTheme) => {
+        const active = resolveActiveSeason(seasonalTheme);
+        set({
+          seasonalTheme,
+          palette: active === "summer" ? "terracotta" : "frost",
+          theme: "dark",
+        });
+      },
       setReduceGlass: (reduceGlass) => set({ reduceGlass }),
       setFullscreenBgMode: (fullscreenBgMode) => set({ fullscreenBgMode }),
       setAudioQuality: (audioQuality) => {
@@ -621,10 +835,65 @@ export const usePlayerStore = create<PlayerState>()(
         const audioQuality = requiresYtMusicAccount(normalizedQuality)
           ? DEFAULT_AUDIO_QUALITY
           : normalizedQuality;
+        const seasonalTheme = normalizeSeasonalTheme(
+          saved.seasonalTheme,
+          currentState.seasonalTheme,
+        );
+
+        let trackPlayCounts =
+          saved.trackPlayCounts && typeof saved.trackPlayCounts === "object"
+            ? { ...saved.trackPlayCounts }
+            : {};
+        let artistPlayCounts =
+          saved.artistPlayCounts && typeof saved.artistPlayCounts === "object"
+            ? { ...saved.artistPlayCounts }
+            : {};
+
+        // Backfill initial affinity profile from existing library & history on first upgrade
+        if (
+          Object.keys(trackPlayCounts).length === 0 &&
+          Object.keys(artistPlayCounts).length === 0
+        ) {
+          for (const track of [
+            ...likedTracks,
+            ...playlists.flatMap((p) => p.tracks),
+            ...recentlyPlayed,
+          ]) {
+            const bumped = recordTastePlay(trackPlayCounts, artistPlayCounts, track);
+            trackPlayCounts = bumped.trackPlayCounts;
+            artistPlayCounts = bumped.artistPlayCounts;
+          }
+        }
+
+        const savedSnap = saved.forYouSnapshot;
+        const hasFreshSnap =
+          savedSnap &&
+          Array.isArray(savedSnap.seeds) &&
+          savedSnap.seeds.length > 0 &&
+          typeof savedSnap.updatedAt === "number" &&
+          Date.now() - savedSnap.updatedAt < FOR_YOU_REFRESH_MS;
+
+        const forYouSnapshot = hasFreshSnap
+          ? {
+              seeds: savedSnap.seeds,
+              exclude: Array.isArray(savedSnap.exclude) ? savedSnap.exclude : savedSnap.seeds,
+              updatedAt: savedSnap.updatedAt,
+              ...(typeof savedSnap.refreshCount === "number"
+                ? { refreshCount: savedSnap.refreshCount }
+                : {}),
+            }
+          : computeForYouSnapshot({
+              recentlyPlayed,
+              likedTracks,
+              playlists,
+              trackPlayCounts,
+              artistPlayCounts,
+            });
 
         return {
           ...currentState,
           ...saved,
+          seasonalTheme,
           ytMusicSignedIn: false,
           audioQuality,
           currentTrack: restoredTrack,
@@ -638,6 +907,9 @@ export const usePlayerStore = create<PlayerState>()(
           recentlyPlayed,
           recentCollections,
           playlists,
+          trackPlayCounts,
+          artistPlayCounts,
+          forYouSnapshot,
         };
       },
       partialize: (state) => {
@@ -658,8 +930,12 @@ export const usePlayerStore = create<PlayerState>()(
           recentCollections: state.recentCollections,
           playlists: state.playlists,
           recentSearches: state.recentSearches,
+          trackPlayCounts: state.trackPlayCounts,
+          artistPlayCounts: state.artistPlayCounts,
+          forYouSnapshot: state.forYouSnapshot,
           palette: state.palette,
           theme: state.theme,
+          seasonalTheme: state.seasonalTheme,
           reduceGlass: state.reduceGlass,
           fullscreenBgMode: state.fullscreenBgMode,
           audioQuality: state.audioQuality,

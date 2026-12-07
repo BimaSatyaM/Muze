@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { PauseIcon, PlayIcon, ShuffleIcon } from "../components/Icons.tsx";
 import { DetailPageSkeleton } from "../components/Skeletons.tsx";
 import { TrackRow } from "../components/TrackRow.tsx";
@@ -10,6 +10,8 @@ import { usePlayerStore, type QueueContext } from "../store/player.ts";
 
 export function PlaylistPage() {
   const { id } = useParams<{ id: string }>();
+  const location = useLocation();
+  const navState = (location.state as { author?: string; authorId?: string } | null) ?? null;
   const navigate = useNavigate();
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const queueContext = usePlayerStore((s) => s.queueContext);
@@ -90,13 +92,34 @@ export function PlaylistPage() {
           <h1 className="text-[30px] font-bold tracking-[-0.03em] leading-[1.12] text-[var(--text-primary)]">
             {playlist.title}
           </h1>
-          {(playlist.subtitle || playlist.secondSubtitle) && (
-            <div className="flex flex-wrap items-center gap-x-2 text-sm text-[var(--text-secondary)]">
-              {playlist.subtitle && <span>{playlist.subtitle}</span>}
-              {playlist.subtitle && playlist.secondSubtitle && <span>·</span>}
-              {playlist.secondSubtitle && <span>{playlist.secondSubtitle}</span>}
-            </div>
-          )}
+          {(() => {
+            const author = playlist.author ?? navState?.author;
+            const authorId = playlist.authorId ?? navState?.authorId;
+            if (!author && !playlist.subtitle && !playlist.secondSubtitle) return null;
+            return (
+              <div className="flex flex-wrap items-center gap-x-2 text-sm text-[var(--text-secondary)]">
+                {author && (
+                  <span>
+                    {"By "}
+                    {authorId ? (
+                      <Link
+                        to={`/profile/${encodeURIComponent(authorId)}`}
+                        className="font-medium text-[var(--text-primary)] hover:underline"
+                      >
+                        {author}
+                      </Link>
+                    ) : (
+                      <span className="font-medium text-[var(--text-primary)]">{author}</span>
+                    )}
+                  </span>
+                )}
+                {author && (playlist.subtitle || playlist.secondSubtitle) && <span>·</span>}
+                {playlist.subtitle && <span>{playlist.subtitle}</span>}
+                {playlist.subtitle && playlist.secondSubtitle && <span>·</span>}
+                {playlist.secondSubtitle && <span>{playlist.secondSubtitle}</span>}
+              </div>
+            );
+          })()}
 
           {playlist.tracks.length > 0 && (
             <div className="flex flex-wrap items-center gap-5 pt-2">

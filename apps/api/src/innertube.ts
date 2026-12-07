@@ -1,8 +1,10 @@
-import { Innertube, Platform, type Types } from "youtubei.js";
+import { Innertube, Log, Platform, type Types } from "youtubei.js";
 import {
   extractBaseSongTitle,
+  parseProfileSubtitle,
   parseYouTubeTrackCredits,
   pickOfficialMusicVideo,
+  rankTasteRecommendations,
   selectAudioFormatByQuality,
   upgradeThumbnailUrl,
   type AudioQuality,
@@ -11,6 +13,8 @@ import {
   type ArtistDetail,
   type ArtistSummary,
   type HomeFeedData,
+  type ProfileDetail,
+  type ProfileSummary,
   type RemotePlaylistDetail,
   type RemotePlaylistSummary,
   type SearchResults,
@@ -21,6 +25,9 @@ import {
   type VideoCandidate,
   interleaveRecommendations,
 } from "@muze/core";
+
+// Silence youtubei.js JIT parser warnings for newly rolled-out YouTube badge nodes
+Log.setLevel(Log.Level.NONE);
 
 // Required in youtubei.js v18+ so decipher() can evaluate YouTube player n/sig transforms
 Platform.shim.eval = async (
@@ -38,15 +45,24 @@ Platform.shim.eval = async (
   return new Function(code)() as Types.EvalResult;
 };
 
+const INNERTUBE_SESSION_TTL_MS = 3 * 60 * 60 * 1000;
 let ytPromise: Promise<Innertube> | null = null;
+let ytCreatedAt = 0;
+
+export function resetInnertubeSession(): void {
+  ytPromise = null;
+  ytCreatedAt = 0;
+}
 
 export function getInnertube(): Promise<Innertube> {
-  if (!ytPromise) {
+  if (!ytPromise || Date.now() - ytCreatedAt > INNERTUBE_SESSION_TTL_MS) {
+    ytCreatedAt = Date.now();
     ytPromise = Innertube.create({
       retrieve_player: true,
       generate_session_locally: true,
     }).catch((err) => {
       ytPromise = null;
+      ytCreatedAt = 0;
       throw err;
     });
   }
@@ -163,6 +179,61 @@ function collectShelfItems(res: { contents?: unknown } | undefined): RawItem[] {
   return items;
 }
 
+function collectParsedSearchItems(res: unknown): RawItem[] {
+  const memoShelves = (
+    res as { contents_memo?: Map<string, Array<{ contents?: RawItem[] }>> } | undefined
+  )?.contents_memo?.get("MusicShelf");
+  if (memoShelves && memoShelves.length > 0) {
+    const items: RawItem[] = [];
+    for (const shelf of memoShelves) {
+      for (const item of shelf.contents ?? []) {
+        items.push(item);
+      }
+    }
+    return items;
+  }
+  return collectShelfItems(res as { contents?: unknown } | undefined);
+}
+
+function toRemotePlaylist(item: RawItem): RemotePlaylistSummary | null {
+  const id = item.id ?? item.endpoint?.payload?.browseId ?? item.endpoint?.payload?.playlistId;
+  const title = textOf(item.title) || item.name || textOf(item.flex_columns?.[0]?.title) || "";
+  if (!id || !title) return null;
+  const author = item.author?.name || item.authors?.[0]?.name || undefined;
+  const authorId = item.author?.channel_id ?? item.authors?.[0]?.channel_id ?? undefined;
+  const rawSub = textOf(item.subtitle) || textOf(item.flex_columns?.[1]?.title) || "";
+  const cleanedSub = rawSub.replace(/^playlist(?:\s*[•·-]\s*)?/i, "").trim();
+  const subtitle = cleanedSub || author || undefined;
+  return {
+    id,
+    title,
+    ...(subtitle ? { subtitle } : {}),
+    ...(author ? { author } : {}),
+    ...(authorId ? { authorId } : {}),
+    thumbnailUrl: pickThumbnail(item),
+  };
+}
+
+function toProfileSummary(item: RawItem): ProfileSummary | null {
+  const id = item.id ?? item.endpoint?.payload?.browseId;
+  const name = item.name || textOf(item.title) || textOf(item.flex_columns?.[0]?.title) || "";
+  if (!id || !name) return null;
+  const rawSub =
+    textOf(item.subtitle) || textOf(item.flex_columns?.[1]?.title) || item.subscribers || "";
+  const parsed = parseProfileSubtitle(rawSub);
+  return {
+    id,
+    name,
+    ...(parsed.handle ? { handle: parsed.handle } : {}),
+    ...(parsed.subtitle ? { subtitle: parsed.subtitle } : {}),
+    thumbnailUrl: pickThumbnail(item),
+  };
+}
+
+// YouTube Music chipCloud search params for Featured playlists and user Profiles
+const FEATURED_PLAYLISTS_SEARCH_PARAMS = "EgeKAQQoADgBahIQBBAFEAMQCRAOEAoQFRAQEBE=";
+const PROFILES_SEARCH_PARAMS = "EgWKAQJYAWoSEAQQBRADEAkQDhAKEBUQEBAR";
+
 const BROWSE_MOOD_QUERIES: ReadonlyArray<{ label: string; query: string }> = [
   { label: "Late Night", query: "late night chill" },
   { label: "Acoustic", query: "acoustic sessions" },
@@ -212,6 +283,10 @@ export async function getSearchSuggestions(query: string): Promise<SearchSuggest
   const seenArtists = new Set<string>();
   const albums: AlbumSummary[] = [];
   const seenAlbums = new Set<string>();
+  const playlists: RemotePlaylistSummary[] = [];
+  const seenPlaylists = new Set<string>();
+  const profiles: ProfileSummary[] = [];
+  const seenProfiles = new Set<string>();
 
   for (const sec of sections ?? []) {
     for (const item of sec.contents ?? []) {
@@ -225,11 +300,22 @@ export async function getSearchSuggestions(query: string): Promise<SearchSuggest
         continue;
       }
 
-      if (item.item_type === "artist" && item.id && !seenArtists.has(item.id)) {
+      const rawSubtitle = textOf(item.subtitle);
+      if (
+        (item.item_type === "profile" ||
+          (item.id?.startsWith("UC") && /^profile\b/i.test(rawSubtitle))) &&
+        profiles.length < 3
+      ) {
+        const prof = toProfileSummary(item);
+        if (prof && !seenProfiles.has(prof.id)) {
+          seenProfiles.add(prof.id);
+          profiles.push(prof);
+        }
+      } else if (item.item_type === "artist" && item.id && !seenArtists.has(item.id)) {
         const name = item.name || textOf(item.title);
         if (!name || artists.length >= 3) continue;
         seenArtists.add(item.id);
-        const subtitle = textOf(item.subtitle) || item.subscribers || undefined;
+        const subtitle = rawSubtitle || item.subscribers || undefined;
         artists.push({
           id: item.id,
           name,
@@ -253,6 +339,12 @@ export async function getSearchSuggestions(query: string): Promise<SearchSuggest
           ...(item.year ? { year: item.year } : {}),
           thumbnailUrl: pickThumbnail(item),
         });
+      } else if (item.item_type === "playlist" && playlists.length < 3) {
+        const pl = toRemotePlaylist(item);
+        if (pl && !seenPlaylists.has(pl.id)) {
+          seenPlaylists.add(pl.id);
+          playlists.push(pl);
+        }
       } else if ((item.item_type === "song" || item.item_type === "video") && tracks.length < 5) {
         const track = toTrack(item);
         if (track && !seenTracks.has(track.sourceId)) {
@@ -263,16 +355,30 @@ export async function getSearchSuggestions(query: string): Promise<SearchSuggest
     }
   }
 
-  return { queries, tracks, artists, albums };
+  return { queries, tracks, artists, albums, playlists, profiles };
 }
 
 export async function searchCatalog(query: string): Promise<SearchResults> {
   const yt = await getInnertube();
-  const [songRes, artistRes, albumRes] = await Promise.allSettled([
-    yt.music.search(query, { type: "song" }),
-    yt.music.search(query, { type: "artist" }),
-    yt.music.search(query, { type: "album" }),
-  ]);
+  const [songRes, artistRes, albumRes, communityPlRes, featuredPlRes, profileRes] =
+    await Promise.allSettled([
+      yt.music.search(query, { type: "song" }),
+      yt.music.search(query, { type: "artist" }),
+      yt.music.search(query, { type: "album" }),
+      yt.music.search(query, { type: "playlist" }),
+      yt.actions.execute("/search", {
+        query,
+        params: FEATURED_PLAYLISTS_SEARCH_PARAMS,
+        client: "YTMUSIC",
+        parse: true,
+      }),
+      yt.actions.execute("/search", {
+        query,
+        params: PROFILES_SEARCH_PARAMS,
+        client: "YTMUSIC",
+        parse: true,
+      }),
+    ]);
 
   if (songRes.status === "rejected") {
     throw songRes.reason;
@@ -303,7 +409,7 @@ export async function searchCatalog(query: string): Promise<SearchResults> {
         ...(subtitle ? { subtitle } : {}),
         thumbnailUrl: pickThumbnail(item),
       });
-      if (artists.length >= 8) break;
+      if (artists.length >= 12) break;
     }
   }
 
@@ -328,11 +434,44 @@ export async function searchCatalog(query: string): Promise<SearchResults> {
         ...(item.year ? { year: item.year } : {}),
         thumbnailUrl: pickThumbnail(item),
       });
-      if (albums.length >= 10) break;
+      if (albums.length >= 12) break;
     }
   }
 
-  return { tracks, artists, albums };
+  const playlists: RemotePlaylistSummary[] = [];
+  const seenPlaylists = new Set<string>();
+  if (communityPlRes.status === "fulfilled") {
+    for (const item of collectShelfItems(communityPlRes.value)) {
+      const pl = toRemotePlaylist(item);
+      if (!pl || seenPlaylists.has(pl.id)) continue;
+      seenPlaylists.add(pl.id);
+      playlists.push(pl);
+      if (playlists.length >= 12) break;
+    }
+  }
+  if (featuredPlRes.status === "fulfilled" && playlists.length < 18) {
+    for (const item of collectParsedSearchItems(featuredPlRes.value)) {
+      const pl = toRemotePlaylist(item);
+      if (!pl || seenPlaylists.has(pl.id)) continue;
+      seenPlaylists.add(pl.id);
+      playlists.push(pl);
+      if (playlists.length >= 18) break;
+    }
+  }
+
+  const profiles: ProfileSummary[] = [];
+  const seenProfiles = new Set<string>();
+  if (profileRes.status === "fulfilled") {
+    for (const item of collectParsedSearchItems(profileRes.value)) {
+      const prof = toProfileSummary(item);
+      if (!prof || seenProfiles.has(prof.id)) continue;
+      seenProfiles.add(prof.id);
+      profiles.push(prof);
+      if (profiles.length >= 12) break;
+    }
+  }
+
+  return { tracks, artists, albums, playlists, profiles };
 }
 
 export async function getAlbumDetail(albumId: string): Promise<AlbumDetail | null> {
@@ -737,6 +876,17 @@ export async function resolveVideoStream(videoId: string): Promise<StreamSource>
   };
 }
 
+export async function resolveTrackDurationSec(videoId: string): Promise<number | undefined> {
+  try {
+    const yt = await getInnertube();
+    const info = await yt.getBasicInfo(videoId, { client: "YTMUSIC" });
+    const sec = info.basic_info?.duration;
+    return typeof sec === "number" && sec > 0 ? Math.round(sec) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function fetchYtMusicPlainLyrics(videoId: string): Promise<string | null> {
   try {
     const yt = await getInnertube();
@@ -807,19 +957,6 @@ interface RawShelfSection {
   header?: { title?: string | RawTextObj };
   title?: string | RawTextObj;
   contents?: RawItem[];
-}
-
-function toRemotePlaylist(item: RawItem): RemotePlaylistSummary | null {
-  const id = item.id ?? item.endpoint?.payload?.browseId ?? item.endpoint?.payload?.playlistId;
-  const title = textOf(item.title) || item.name || "";
-  if (!id || !title) return null;
-  const subtitle = textOf(item.subtitle) || item.author?.name || undefined;
-  return {
-    id,
-    title,
-    ...(subtitle ? { subtitle } : {}),
-    thumbnailUrl: pickThumbnail(item),
-  };
 }
 
 interface RawTwoRowBrowse {
@@ -1039,17 +1176,58 @@ export async function getHomeFeedData(): Promise<HomeFeedData> {
   };
 }
 
+function extractPlaylistAuthorFromPage(
+  header: RawItem | undefined,
+  page: unknown,
+): { author?: string; authorId?: string } {
+  if (header?.author?.name) {
+    return {
+      author: header.author.name,
+      ...(header.author.channel_id ? { authorId: header.author.channel_id } : {}),
+    };
+  }
+  const strap = header?.strapline_text_one;
+  if (strap && typeof strap === "object" && strap.runs && strap.runs.length > 0) {
+    const run = strap.runs.find((r) => r.endpoint?.payload?.browseId?.startsWith("UC")) ?? strap.runs[0];
+    const name = run?.text?.trim();
+    const id = run?.endpoint?.payload?.browseId;
+    if (name) {
+      return { author: name, ...(id ? { authorId: id } : {}) };
+    }
+  }
+  try {
+    const raw = JSON.stringify(page ?? {});
+    const avatarMatch = raw.match(
+      /"avatarStackViewModel":[\s\S]{0,600}?"text":\{"content":"([^"]+)"\}[\s\S]{0,600}?"browseId":"(UC[\w-]+)"/,
+    );
+    if (avatarMatch?.[1] && avatarMatch[2]) {
+      return { author: avatarMatch[1], authorId: avatarMatch[2] };
+    }
+    const userMatch = raw.match(
+      /"text":"([^"]+)","navigationEndpoint":\{"clickTrackingParams":"[^"]*","browseEndpoint":\{"browseId":"(UC[\w-]+)"/,
+    );
+    if (userMatch?.[1] && userMatch[2]) {
+      return { author: userMatch[1], authorId: userMatch[2] };
+    }
+  } catch {
+    // Ignore fallback scan errors
+  }
+  return {};
+}
+
 export async function getRemotePlaylist(playlistId: string): Promise<RemotePlaylistDetail | null> {
   const yt = await getInnertube();
   const pl = (await yt.music.getPlaylist(playlistId)) as {
     header?: RawItem;
     contents?: RawItem[];
+    page?: unknown;
   };
   const header = pl.header;
   const title = textOf(header?.title) || "";
   const subtitle = textOf(header?.subtitle) || undefined;
   const secondSubtitle = textOf(header?.second_subtitle) || undefined;
   const thumbnailUrl = pickThumbnail(header);
+  const { author, authorId } = extractPlaylistAuthorFromPage(header, pl.page);
 
   const tracks: Track[] = [];
   const seen = new Set<string>();
@@ -1067,17 +1245,209 @@ export async function getRemotePlaylist(playlistId: string): Promise<RemotePlayl
     title: title || "Playlist",
     ...(subtitle ? { subtitle } : {}),
     ...(secondSubtitle ? { secondSubtitle } : {}),
+    ...(author ? { author } : {}),
+    ...(authorId ? { authorId } : {}),
     thumbnailUrl: thumbnailUrl || tracks[0]?.thumbnailUrl || "",
     tracks,
   };
 }
 
-export async function getPersonalizedRecommendations(seedIds: string[], limit = 16): Promise<Track[]> {
-  const uniqueSeeds = Array.from(new Set(seedIds.filter(Boolean))).slice(0, 3);
+interface RawRunsField {
+  runs?: Array<{ text?: string }>;
+}
+
+interface RawThumbContainer {
+  musicThumbnailRenderer?: { thumbnail?: { thumbnails?: RawThumb[] } };
+  thumbnails?: RawThumb[];
+}
+
+interface RawProfileBrowse {
+  header?: Record<
+    string,
+    {
+      title?: RawRunsField;
+      subtitle?: RawRunsField;
+      description?: RawRunsField;
+      foregroundThumbnail?: RawThumbContainer;
+      thumbnail?: RawThumbContainer;
+      avatar?: RawThumbContainer;
+      subscriptionButton?: {
+        subscribeButtonRenderer?: { subscriberCountText?: RawRunsField };
+      };
+    }
+  >;
+  contents?: {
+    singleColumnBrowseResultsRenderer?: {
+      tabs?: Array<{
+        tabRenderer?: {
+          content?: {
+            sectionListRenderer?: {
+              contents?: Array<{
+                musicCarouselShelfRenderer?: {
+                  contents?: Array<{
+                    musicTwoRowItemRenderer?: {
+                      title?: RawRunsField;
+                      subtitle?: RawRunsField;
+                      navigationEndpoint?: {
+                        browseEndpoint?: { browseId?: string };
+                        watchEndpoint?: { videoId?: string };
+                      };
+                      thumbnailRenderer?: RawThumbContainer;
+                    };
+                  }>;
+                };
+                musicShelfRenderer?: {
+                  contents?: Array<{
+                    musicResponsiveListItemRenderer?: {
+                      playlistItemData?: { videoId?: string };
+                      thumbnail?: RawThumbContainer;
+                      flexColumns?: Array<{
+                        musicResponsiveListItemFlexColumnRenderer?: { text?: RawRunsField };
+                      }>;
+                    };
+                  }>;
+                };
+              }>;
+            };
+          };
+        };
+      }>;
+    };
+  };
+}
+
+function runsText(field: RawRunsField | undefined): string {
+  return (
+    field?.runs
+      ?.map((r) => r.text ?? "")
+      .join("")
+      .trim() ?? ""
+  );
+}
+
+function pickBestThumb(container: RawThumbContainer | undefined): string {
+  const thumbs =
+    container?.musicThumbnailRenderer?.thumbnail?.thumbnails ?? container?.thumbnails ?? [];
+  if (thumbs.length === 0) return "";
+  let best = thumbs[thumbs.length - 1];
+  for (const thumb of thumbs) {
+    if ((thumb.width ?? 0) >= (best?.width ?? 0)) {
+      best = thumb;
+    }
+  }
+  return best?.url ? upgradeThumbnailUrl(best.url) : "";
+}
+
+export async function getProfileDetail(profileId: string): Promise<ProfileDetail | null> {
+  const yt = await getInnertube();
+  const raw = await yt.actions.execute("/browse", { browseId: profileId, client: "YTMUSIC" });
+  const data = raw.data as RawProfileBrowse | undefined;
+  const headerMap = data?.header ?? {};
+  const headerKey = Object.keys(headerMap)[0];
+  const header = headerKey ? headerMap[headerKey] : undefined;
+  const name = runsText(header?.title);
+  if (!name) return null;
+
+  const thumbnailUrl =
+    pickBestThumb(header?.foregroundThumbnail) ||
+    pickBestThumb(header?.thumbnail) ||
+    pickBestThumb(header?.avatar);
+  const description = runsText(header?.description) || undefined;
+  const rawSub =
+    runsText(header?.subtitle) ||
+    runsText(header?.subscriptionButton?.subscribeButtonRenderer?.subscriberCountText);
+  const parsed = parseProfileSubtitle(rawSub);
+
+  const sections =
+    data?.contents?.singleColumnBrowseResultsRenderer?.tabs?.[0]?.tabRenderer?.content
+      ?.sectionListRenderer?.contents ?? [];
+
+  const playlists: RemotePlaylistSummary[] = [];
+  const seenPlaylists = new Set<string>();
+  const tracks: Track[] = [];
+  const seenTracks = new Set<string>();
+
+  for (const sec of sections) {
+    for (const entry of sec.musicCarouselShelfRenderer?.contents ?? []) {
+      const r = entry.musicTwoRowItemRenderer;
+      if (!r) continue;
+      const itemTitle = runsText(r.title);
+      if (!itemTitle) continue;
+      const itemThumb = pickBestThumb(r.thumbnailRenderer);
+      const browseId = r.navigationEndpoint?.browseEndpoint?.browseId;
+      const videoId = r.navigationEndpoint?.watchEndpoint?.videoId;
+
+      if (browseId && (browseId.startsWith("VL") || browseId.startsWith("PL"))) {
+        const normalizedId = browseId.startsWith("PL") ? `VL${browseId}` : browseId;
+        if (seenPlaylists.has(normalizedId)) continue;
+        seenPlaylists.add(normalizedId);
+        const rawItemSub = runsText(r.subtitle).replace(/^playlist(?:\s*[•·-]\s*)?/i, "").trim();
+        playlists.push({
+          id: normalizedId,
+          title: itemTitle,
+          ...(rawItemSub ? { subtitle: rawItemSub } : {}),
+          author: name,
+          authorId: profileId,
+          thumbnailUrl: itemThumb,
+        });
+      } else if (videoId && !seenTracks.has(videoId)) {
+        seenTracks.add(videoId);
+        tracks.push({
+          id: `ytmusic:${videoId}`,
+          sourceType: "ytmusic",
+          sourceId: videoId,
+          title: itemTitle,
+          artist: name,
+          artistId: profileId,
+          durationSec: 0,
+          thumbnailUrl: itemThumb,
+        });
+      }
+    }
+
+    for (const entry of sec.musicShelfRenderer?.contents ?? []) {
+      const r = entry.musicResponsiveListItemRenderer;
+      const videoId = r?.playlistItemData?.videoId;
+      const itemTitle = runsText(
+        r?.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text,
+      );
+      if (!videoId || !itemTitle || seenTracks.has(videoId)) continue;
+      seenTracks.add(videoId);
+      tracks.push({
+        id: `ytmusic:${videoId}`,
+        sourceType: "ytmusic",
+        sourceId: videoId,
+        title: itemTitle,
+        artist: name,
+        artistId: profileId,
+        durationSec: 0,
+        thumbnailUrl: pickBestThumb(r?.thumbnail),
+      });
+    }
+  }
+
+  return {
+    id: profileId,
+    name,
+    ...(parsed.handle ? { handle: parsed.handle } : {}),
+    ...(parsed.subtitle ? { subtitle: parsed.subtitle } : {}),
+    ...(description ? { description } : {}),
+    thumbnailUrl,
+    playlists,
+    tracks,
+  };
+}
+
+export async function getPersonalizedRecommendations(
+  seedIds: string[],
+  limit = 16,
+  excludeIds: string[] = [],
+): Promise<Track[]> {
+  const uniqueSeeds = Array.from(new Set(seedIds.filter(Boolean))).slice(0, 5);
   if (uniqueSeeds.length === 0) return [];
-  const results = await Promise.allSettled(uniqueSeeds.map((id) => getTrackRadio(id, 12)));
+  const results = await Promise.allSettled(uniqueSeeds.map((id) => getTrackRadio(id, 20)));
   const lists = results
     .filter((r): r is PromiseFulfilledResult<Track[]> => r.status === "fulfilled")
     .map((r) => r.value);
-  return interleaveRecommendations(lists, uniqueSeeds, limit);
+  return rankTasteRecommendations(lists, [...uniqueSeeds, ...excludeIds], limit);
 }

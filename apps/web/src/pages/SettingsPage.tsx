@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { requiresYtMusicAccount } from "@muze/core";
 import { CheckIcon, ChevronDownIcon, LockIcon } from "../components/Icons.tsx";
 import {
+  resolveActiveSeason,
   usePlayerStore,
   type AudioQuality,
   type FullscreenBgMode,
   type PaletteFamily,
+  type SeasonalTheme,
   type ThemeMode,
 } from "../store/player.ts";
 
@@ -30,9 +32,17 @@ const PALETTE_NAMES: Record<PaletteFamily, string> = {
   frost: "Frosty Ice",
 };
 
+const SEASONAL_OPTIONS: Array<{ id: SeasonalTheme; label: string }> = [
+  { id: "off", label: "Off" },
+  { id: "auto", label: "Auto" },
+  { id: "winter", label: "Winter" },
+  { id: "summer", label: "Summer" },
+];
+
 export function SettingsPage() {
   const palette = usePlayerStore((s) => s.palette);
   const theme = usePlayerStore((s) => s.theme);
+  const seasonalTheme = usePlayerStore((s) => s.seasonalTheme);
   const reduceGlass = usePlayerStore((s) => s.reduceGlass);
   const fullscreenBgMode = usePlayerStore((s) => s.fullscreenBgMode);
   const audioQuality = usePlayerStore((s) => s.audioQuality);
@@ -44,6 +54,7 @@ export function SettingsPage() {
 
   const setPalette = usePlayerStore((s) => s.setPalette);
   const setTheme = usePlayerStore((s) => s.setTheme);
+  const setSeasonalTheme = usePlayerStore((s) => s.setSeasonalTheme);
   const setReduceGlass = usePlayerStore((s) => s.setReduceGlass);
   const setFullscreenBgMode = usePlayerStore((s) => s.setFullscreenBgMode);
   const setAudioQuality = usePlayerStore((s) => s.setAudioQuality);
@@ -89,6 +100,16 @@ export function SettingsPage() {
     { id: "video", label: "Music video" },
     { id: "cover", label: "Motion cover" },
   ];
+
+  const activeSeason = resolveActiveSeason(seasonalTheme);
+  const seasonalDesc =
+    seasonalTheme === "off"
+      ? "Seasonal weather atmosphere is off."
+      : seasonalTheme === "auto"
+        ? `Auto season active (${activeSeason === "winter" ? "Winter snow & frost" : "Summer sunlit leaves"}).`
+        : seasonalTheme === "winter"
+          ? "Winter event active: frost drift on the player bar and falling snow crystals."
+          : "Summer event active: sunlit canopy leaves drifting on the breeze and resting on the player bar.";
 
   return (
     <div className="muze-right-pad px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
@@ -174,6 +195,36 @@ export function SettingsPage() {
                     </div>
                   )}
                 </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="max-w-md">
+            <div className="text-sm font-semibold text-[var(--text-primary)]">Theme</div>
+            <div className="text-[13px] text-[var(--text-secondary)]">{seasonalDesc}</div>
+          </div>
+          <div className="flex flex-wrap items-center gap-5 text-sm font-semibold">
+            {SEASONAL_OPTIONS.map((item) => {
+              const active = seasonalTheme === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSeasonalTheme(item.id)}
+                  aria-pressed={active}
+                  className={`relative pb-1 transition-colors ${
+                    active
+                      ? "text-[var(--primary)]"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {item.label}
+                  {active && (
+                    <span className="absolute right-0 bottom-0 left-0 h-[2px] rounded-full bg-[var(--primary)]" />
+                  )}
+                </button>
               );
             })}
           </div>

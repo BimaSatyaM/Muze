@@ -5,6 +5,7 @@ import type {
   AudioQuality,
   HomeFeedData,
   LyricsData,
+  ProfileDetail,
   RemotePlaylistDetail,
   SearchResults,
   SearchSuggestions,
@@ -62,9 +63,11 @@ export async function getSearchSuggestions(
       tracks: fallback.tracks.slice(0, 4),
       artists: fallback.artists.slice(0, 2),
       albums: fallback.albums.slice(0, 2),
+      playlists: (fallback.playlists ?? []).slice(0, 2),
+      profiles: (fallback.profiles ?? []).slice(0, 2),
     };
   }
-  return { queries: [], tracks: [], artists: [], albums: [] };
+  return { queries: [], tracks: [], artists: [], albums: [], playlists: [], profiles: [] };
 }
 
 export async function searchCatalog(query: string, signal?: AbortSignal): Promise<SearchResults> {
@@ -96,6 +99,16 @@ export async function getArtist(id: string): Promise<ArtistDetail> {
   return data.artist;
 }
 
+export async function getProfile(id: string): Promise<ProfileDetail> {
+  const res = await fetch(`/api/profiles/${encodeURIComponent(id)}`);
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error ?? `Failed to load profile (${res.status})`);
+  }
+  const data = (await res.json()) as { profile: ProfileDetail };
+  return data.profile;
+}
+
 export async function getHomeFeed(): Promise<HomeFeedData> {
   const res = await fetch("/api/home/feed");
   if (!res.ok) {
@@ -106,10 +119,16 @@ export async function getHomeFeed(): Promise<HomeFeedData> {
   return data.feed;
 }
 
-export async function getForYouTracks(seedIds: string[]): Promise<Track[]> {
+export async function getForYouTracks(
+  seedIds: string[],
+  excludeIds: string[] = [],
+): Promise<Track[]> {
   if (seedIds.length === 0) return [];
   try {
-    const params = new URLSearchParams({ seeds: seedIds.slice(0, 3).join(",") });
+    const params = new URLSearchParams({ seeds: seedIds.slice(0, 5).join(",") });
+    if (excludeIds.length > 0) {
+      params.set("exclude", excludeIds.slice(0, 25).join(","));
+    }
     const res = await fetch(`/api/home/for-you?${params}`);
     if (!res.ok) return [];
     const data = (await res.json()) as { tracks?: Track[] };
@@ -152,9 +171,14 @@ export async function getTrackRadio(sourceId: string): Promise<Track[]> {
   }
 }
 
-export function getStreamUrl(sourceId: string, quality?: AudioQuality): string {
+export function getStreamUrl(
+  sourceId: string,
+  quality?: AudioQuality,
+  refreshAttempt?: number,
+): string {
   const q = quality ?? usePlayerStore.getState().audioQuality;
-  return `/api/tracks/${encodeURIComponent(sourceId)}/stream?quality=${encodeURIComponent(q)}`;
+  const bust = refreshAttempt && refreshAttempt > 0 ? `&refresh=1&retry=${refreshAttempt}` : "";
+  return `/api/tracks/${encodeURIComponent(sourceId)}/stream?quality=${encodeURIComponent(q)}${bust}`;
 }
 
 export function getVideoStreamUrl(videoId: string): string {
@@ -244,14 +268,22 @@ export function prepareVideo(videoId: string): void {
     });
 }
 
-export async function getLyrics(track: Track, spicyLyricsKey?: string): Promise<LyricsData | null> {
+export async function getLyrics(
+  track: Track,
+  spicyLyricsKey?: string,
+  durationOverrideSec?: number,
+): Promise<LyricsData | null> {
   const params = new URLSearchParams({
     title: track.title,
     artist: track.artist,
     videoId: track.sourceId,
   });
-  if (track.durationSec > 0) {
-    params.set("duration", String(track.durationSec));
+  if (track.album) {
+    params.set("album", track.album);
+  }
+  const dur = track.durationSec > 0 ? track.durationSec : (durationOverrideSec ?? 0);
+  if (dur > 0) {
+    params.set("duration", String(Math.round(dur)));
   }
   const headers: Record<string, string> = {};
   if (spicyLyricsKey?.trim()) {

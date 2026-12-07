@@ -264,3 +264,11 @@ export function LockIcon({ className = "w-3.5 h-3.5 shrink-0" }: IconProps) {
     </svg>
   );
 }
+
+export function RefreshIcon({ className = "w-3.5 h-3.5 shrink-0" }: IconProps) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M20 11a8 8 0 0 0-14.5-4.5L3 9M3 4v5h5M4 13a8 8 0 0 0 14.5 4.5L21 15M21 20v-5h-5" />
+    </svg>
+  );
+}

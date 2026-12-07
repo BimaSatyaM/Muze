@@ -1,10 +1,11 @@
 import { parseLrc, parseSpicyLyrics, parseTtml, type LyricsData } from "@muze/core";
-import { fetchYtMusicPlainLyrics } from "./innertube.ts";
+import { fetchYtMusicPlainLyrics, resolveTrackDurationSec } from "./innertube.ts";
 
-interface LyricsQuery {
+export interface LyricsQuery {
   videoId?: string;
   title: string;
   artist: string;
+  album?: string;
   durationSec?: number;
 }
 
@@ -13,6 +14,11 @@ interface ItunesResult {
   trackName?: string;
   artistName?: string;
   trackTimeMillis?: number;
+}
+
+interface AppleMusicMatch {
+  trackId: string;
+  durationSec?: number;
 }
 
 function cleanLyricsQuery(q: LyricsQuery): LyricsQuery {
@@ -24,7 +30,7 @@ function cleanLyricsQuery(q: LyricsQuery): LyricsQuery {
 
   const cleanedArtist = q.artist
     .replace(/\s*-\s*Topic\s*$/i, "")
-    .split(/\s*(?:,|&|\bfeat\.?\b|\bft\.?\b|\bx\b)\s*/i)[0]
+    .split(/\s*(?:,|&|\bfeat\.?\b|\bft\.?\b|\bx\b|·)\s*/i)[0]
     .trim();
 
   return {
@@ -34,7 +40,31 @@ function cleanLyricsQuery(q: LyricsQuery): LyricsQuery {
   };
 }
 
-async function resolveAppleMusicTrackId(q: LyricsQuery): Promise<string | null> {
+// Strip edition/version suffixes such as "(Solo Version)" when exact title only yields line sync
+function stripEditionQuery(q: LyricsQuery): LyricsQuery {
+  const base = cleanLyricsQuery(q);
+  let title = base.title;
+  while (true) {
+    const next = title.replace(/\s*[\[(][^)\]]*[\])]\s*$/, "").trim();
+    if (!next || next === title) break;
+    title = next;
+  }
+  const dashStripped = title
+    .replace(
+      /\s+-\s+(?:.*\b(?:version|edit|remaster(?:ed)?|mix|mono|stereo|acoustic|soundtrack|ost|single|from|bonus|deluxe|explicit|clean)\b.*)$/i,
+      "",
+    )
+    .trim();
+  if (dashStripped) {
+    title = dashStripped;
+  }
+  return {
+    ...base,
+    title: title || base.title,
+  };
+}
+
+async function resolveAppleMusicMatch(q: LyricsQuery): Promise<AppleMusicMatch | null> {
   const term = `${q.title} ${q.artist}`.trim();
   if (!term) return null;
   try {
@@ -52,7 +82,7 @@ async function resolveAppleMusicTrackId(q: LyricsQuery): Promise<string | null> 
     const wantsRemix = /\bremix\b|\bedit\b|\blive\b|\bslowed\b/.test(queryLower);
     const targetMs = q.durationSec && q.durationSec > 0 ? q.durationSec * 1000 : null;
 
-    let bestId: number | undefined;
+    let best: ItunesResult | undefined;
     let bestScore = -1;
 
     for (const r of results) {
@@ -73,28 +103,29 @@ async function resolveAppleMusicTrackId(q: LyricsQuery): Promise<string | null> 
 
       if (score > bestScore) {
         bestScore = score;
-        bestId = r.trackId;
+        best = r;
       }
     }
 
-    return bestId ? String(bestId) : null;
+    if (!best?.trackId) return null;
+    const durationSec =
+      best.trackTimeMillis && best.trackTimeMillis > 0
+        ? Math.round(best.trackTimeMillis / 1000)
+        : undefined;
+    return { trackId: String(best.trackId), durationSec };
   } catch {
     return null;
   }
 }
 
-async function fetchFromSpicyLyrics(q: LyricsQuery, apiKey?: string): Promise<LyricsData | null> {
+async function fetchFromSpicyLyrics(trackId: string | undefined, apiKey?: string): Promise<LyricsData | null> {
   const key = apiKey?.trim() || process.env.SPICY_LYRICS_KEY?.trim();
-  if (!key) return null;
-
-  const cleaned = cleanLyricsQuery(q);
-  const trackId = await resolveAppleMusicTrackId(cleaned);
-  if (!trackId) return null;
+  if (!key || !trackId) return null;
 
   try {
     const res = await fetch(`https://api.spicylyrics.org/v1/lyrics/${encodeURIComponent(trackId)}`, {
       headers: { Authorization: `Bearer ${key}` },
-      signal: AbortSignal.timeout(4000),
+      signal: AbortSignal.timeout(4500),
     });
     if (!res.ok) return null;
     const payload = (await res.json()) as unknown;
@@ -104,14 +135,17 @@ async function fetchFromSpicyLyrics(q: LyricsQuery, apiKey?: string): Promise<Ly
   }
 }
 
-async function queryBetterLyrics(q: LyricsQuery): Promise<LyricsData | null> {
+async function queryBetterLyrics(q: LyricsQuery, includeAlbum = false): Promise<LyricsData | null> {
   const params = new URLSearchParams({ s: q.title, a: q.artist });
+  if (includeAlbum && q.album) {
+    params.set("al", q.album);
+  }
   if (q.durationSec && q.durationSec > 0) {
     params.set("d", String(Math.round(q.durationSec)));
   }
   try {
     const res = await fetch(`https://lyrics-api.boidu.dev/getLyrics?${params}`, {
-      signal: AbortSignal.timeout(4000),
+      signal: AbortSignal.timeout(5500),
     });
     if (!res.ok) return null;
     const data = (await res.json()) as { ttml?: string };
@@ -130,14 +164,32 @@ async function queryBetterLyrics(q: LyricsQuery): Promise<LyricsData | null> {
 }
 
 async function fetchFromBetterLyrics(q: LyricsQuery): Promise<LyricsData | null> {
-  const exact = await queryBetterLyrics(q);
-  if (exact) return exact;
-
-  const cleaned = cleanLyricsQuery(q);
-  if (cleaned.title !== q.title || cleaned.artist !== q.artist) {
-    return queryBetterLyrics(cleaned);
+  const rawAttempts: Array<{ query: LyricsQuery; includeAlbum: boolean }> = [];
+  if (q.album) {
+    rawAttempts.push({ query: q, includeAlbum: true });
   }
-  return null;
+  rawAttempts.push({ query: q, includeAlbum: false });
+  rawAttempts.push({ query: cleanLyricsQuery(q), includeAlbum: false });
+  rawAttempts.push({ query: stripEditionQuery(q), includeAlbum: false });
+
+  const seen = new Set<string>();
+  let bestLine: LyricsData | null = null;
+
+  for (const attempt of rawAttempts) {
+    const key = `${attempt.query.title.toLowerCase()}::${attempt.query.artist.toLowerCase()}::${attempt.includeAlbum ? (attempt.query.album ?? "").toLowerCase() : ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const res = await queryBetterLyrics(attempt.query, attempt.includeAlbum);
+    if (res?.syncType === "word") {
+      return res;
+    }
+    if (res && !bestLine) {
+      bestLine = res;
+    }
+  }
+
+  return bestLine;
 }
 
 async function queryLrclib(q: LyricsQuery): Promise<LyricsData | null> {
@@ -151,14 +203,15 @@ async function queryLrclib(q: LyricsQuery): Promise<LyricsData | null> {
   try {
     const res = await fetch(`https://lrclib.net/api/get?${params}`, {
       headers: { "User-Agent": "Muze/0.1.0 (https://github.com/BimaSatyaM/Muze)" },
-      signal: AbortSignal.timeout(4000),
+      signal: AbortSignal.timeout(4500),
     });
     if (!res.ok) return null;
     const data = (await res.json()) as { syncedLyrics?: string; plainLyrics?: string };
     if (data.syncedLyrics) {
       const lines = parseLrc(data.syncedLyrics);
       if (lines.length > 0) {
-        return { provider: "lrclib", syncType: "line", lines };
+        const hasWords = lines.some((l) => l.words && l.words.length > 0);
+        return { provider: "lrclib", syncType: hasWords ? "word" : "line", lines };
       }
     }
     if (data.plainLyrics) {
@@ -178,27 +231,59 @@ async function queryLrclib(q: LyricsQuery): Promise<LyricsData | null> {
 }
 
 async function fetchFromLrclib(q: LyricsQuery): Promise<LyricsData | null> {
-  const exact = await queryLrclib(q);
-  if (exact) return exact;
+  const candidates = [q, cleanLyricsQuery(q), stripEditionQuery(q)];
+  const seen = new Set<string>();
+  let bestPlain: LyricsData | null = null;
 
-  const cleaned = cleanLyricsQuery(q);
-  if (cleaned.title !== q.title || cleaned.artist !== q.artist) {
-    return queryLrclib(cleaned);
+  for (const cand of candidates) {
+    const key = `${cand.title.toLowerCase()}::${cand.artist.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const res = await queryLrclib(cand);
+    if (res && res.syncType !== "plain") {
+      return res;
+    }
+    if (res && !bestPlain) {
+      bestPlain = res;
+    }
   }
-  return null;
+  return bestPlain;
 }
 
-export async function fetchLyrics(q: LyricsQuery, spicyKey?: string): Promise<LyricsData | null> {
+export async function fetchLyrics(rawQuery: LyricsQuery, spicyKey?: string): Promise<LyricsData | null> {
   const hasSpicyKey = Boolean(spicyKey?.trim() || process.env.SPICY_LYRICS_KEY?.trim());
+  let durationSec =
+    rawQuery.durationSec && rawQuery.durationSec > 0 ? Math.round(rawQuery.durationSec) : undefined;
+
+  // BetterLyrics requires a positive duration parameter (returns 401 when omitted)
+  if (!durationSec && rawQuery.videoId) {
+    durationSec = await resolveTrackDurationSec(rawQuery.videoId);
+  }
+
+  const appleMatch =
+    !durationSec || hasSpicyKey
+      ? await resolveAppleMusicMatch(stripEditionQuery({ ...rawQuery, durationSec }))
+      : null;
+  if (!durationSec && appleMatch?.durationSec) {
+    durationSec = appleMatch.durationSec;
+  }
+
+  const q: LyricsQuery = { ...rawQuery, durationSec };
+
   const [spicy, better, lrc] = await Promise.all([
-    hasSpicyKey ? fetchFromSpicyLyrics(q, spicyKey) : Promise.resolve(null),
+    hasSpicyKey ? fetchFromSpicyLyrics(appleMatch?.trackId, spicyKey) : Promise.resolve(null),
     fetchFromBetterLyrics(q),
     fetchFromLrclib(q),
   ]);
 
-  if (spicy) return spicy;
-  if (better) return better;
-  if (lrc) return lrc;
+  const providers = [spicy, better, lrc];
+  const wordMatch = providers.find((item) => item?.syncType === "word");
+  if (wordMatch) return wordMatch;
+  const lineMatch = providers.find((item) => item?.syncType === "line");
+  if (lineMatch) return lineMatch;
+  const plainMatch = providers.find((item) => item?.syncType === "plain");
+  if (plainMatch) return plainMatch;
 
   if (q.videoId) {
     const plain = await fetchYtMusicPlainLyrics(q.videoId);

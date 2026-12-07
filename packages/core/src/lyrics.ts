@@ -1,10 +1,82 @@
 import type { LyricsData, LyricsLine, LyricsWord } from "./types.ts";
 
 const LRC_TIME_RE = /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
+const ELRC_WORD_TAG_RE = /<(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?>/g;
+
+function lrcPartsToMs(minsStr: string, secsStr: string, fracRaw = "0"): number {
+  const mins = Number(minsStr);
+  const secs = Number(secsStr);
+  // 2-digit LRC fractions are centiseconds (x10), 3-digit are milliseconds
+  const ms =
+    fracRaw.length === 2 ? Number(fracRaw) * 10 : Number(fracRaw.padEnd(3, "0").slice(0, 3));
+  return mins * 60_000 + secs * 1000 + ms;
+}
+
+function parseEnhancedLrcWords(body: string, lineStartMs: number): {
+  cleanText: string;
+  words?: LyricsWord[];
+} {
+  ELRC_WORD_TAG_RE.lastIndex = 0;
+  const tags: Array<{ ms: number; tagStart: number; tagEnd: number }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = ELRC_WORD_TAG_RE.exec(body)) !== null) {
+    tags.push({
+      ms: lrcPartsToMs(m[1]!, m[2]!, m[3] ?? "0"),
+      tagStart: m.index,
+      tagEnd: ELRC_WORD_TAG_RE.lastIndex,
+    });
+  }
+  if (tags.length === 0) {
+    return { cleanText: body.trim() };
+  }
+
+  const words: LyricsWord[] = [];
+  const leadSlice = body.slice(0, tags[0]!.tagStart);
+  const leadTrim = leadSlice.trim();
+  if (leadTrim) {
+    const hasTrailingSpace = /\s$/.test(leadSlice);
+    const word: LyricsWord = {
+      startMs: lineStartMs,
+      endMs: Math.max(lineStartMs, tags[0]!.ms),
+      text: leadTrim,
+    };
+    if (!hasTrailingSpace) word.noSpaceAfter = true;
+    words.push(word);
+  }
+
+  for (let i = 0; i < tags.length; i++) {
+    const cur = tags[i]!;
+    const next = tags[i + 1];
+    const seg = body.slice(cur.tagEnd, next ? next.tagStart : body.length);
+    const trimmed = seg.trim();
+    if (!trimmed) continue;
+
+    const hasTrailingSpace = /\s$/.test(seg);
+    const endMs = next ? Math.max(cur.ms, next.ms) : cur.ms + 320;
+    const word: LyricsWord = {
+      startMs: cur.ms,
+      endMs,
+      text: trimmed,
+    };
+    if (next && !hasTrailingSpace) {
+      word.noSpaceAfter = true;
+    }
+    words.push(word);
+  }
+
+  const cleanText = body.replace(ELRC_WORD_TAG_RE, "").replace(/\s+/g, " ").trim();
+  return {
+    cleanText,
+    words: words.length > 0 ? words : undefined,
+  };
+}
 
 function parseClockToMs(raw: string): number {
   const trimmed = raw.trim();
-  if (/^\d+(?:\.\d+)?s$/.test(trimmed)) {
+  if (/^\d+(?:\.\d+)?ms$/i.test(trimmed)) {
+    return Math.round(parseFloat(trimmed));
+  }
+  if (/^\d+(?:\.\d+)?s$/i.test(trimmed)) {
     return Math.round(parseFloat(trimmed) * 1000);
   }
   const parts = trimmed.split(":").map(Number);
@@ -34,20 +106,30 @@ export function parseLrc(lrc: string): LyricsLine[] {
     let match: RegExpExecArray | null;
     LRC_TIME_RE.lastIndex = 0;
     while ((match = LRC_TIME_RE.exec(rawLine)) !== null) {
-      const mins = Number(match[1]);
-      const secs = Number(match[2]);
-      const fracRaw = match[3] ?? "0";
-      // 2-digit LRC fractions are centiseconds (x10), 3-digit are milliseconds
-      const ms = fracRaw.length === 2 ? Number(fracRaw) * 10 : Number(fracRaw.padEnd(3, "0").slice(0, 3));
-      timestamps.push(mins * 60_000 + secs * 1000 + ms);
+      timestamps.push(lrcPartsToMs(match[1]!, match[2]!, match[3] ?? "0"));
     }
     if (timestamps.length === 0) continue;
-    const text = rawLine.replace(LRC_TIME_RE, "").trim();
+    const body = rawLine.replace(LRC_TIME_RE, "");
     for (const startMs of timestamps) {
-      lines.push({ startMs, text });
+      const { cleanText, words } = parseEnhancedLrcWords(body, startMs);
+      lines.push(words ? { startMs, text: cleanText, words } : { startMs, text: cleanText });
     }
   }
-  return lines.sort((a, b) => a.startMs - b.startMs);
+  const sorted = lines.sort((a, b) => a.startMs - b.startMs);
+  for (let i = 0; i < sorted.length; i++) {
+    const line = sorted[i]!;
+    const nextLine = sorted[i + 1];
+    if (line.words && line.words.length > 0 && nextLine) {
+      const lastWord = line.words[line.words.length - 1]!;
+      if (lastWord.endMs <= lastWord.startMs + 320 && nextLine.startMs > lastWord.startMs) {
+        lastWord.endMs = Math.min(nextLine.startMs, lastWord.startMs + 1200);
+      }
+      if (line.endMs === undefined) {
+        line.endMs = nextLine.startMs;
+      }
+    }
+  }
+  return sorted;
 }
 
 export function parseTtml(xml: string): LyricsLine[] {
@@ -55,7 +137,7 @@ export function parseTtml(xml: string): LyricsLine[] {
   const pRe = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi;
   const leafSpanRe = /<span\b([^>]*)>([^<]*)<\/span>/gi;
   const attr = (attrs: string, name: string): string | undefined => {
-    const m = new RegExp(`${name}="([^"]+)"`, "i").exec(attrs);
+    const m = new RegExp(`${name}=["']([^"']+)["']`, "i").exec(attrs);
     return m?.[1];
   };
 
@@ -65,7 +147,6 @@ export function parseTtml(xml: string): LyricsLine[] {
     const pBody = pMatch[2];
     const begin = attr(pAttrs, "begin");
     const end = attr(pAttrs, "end");
-    if (!begin) continue;
 
     const words: LyricsWord[] = [];
     let sMatch: RegExpExecArray | null;
@@ -73,10 +154,14 @@ export function parseTtml(xml: string): LyricsLine[] {
     while ((sMatch = leafSpanRe.exec(pBody)) !== null) {
       const sBegin = attr(sMatch[1], "begin");
       const sEnd = attr(sMatch[1], "end");
-      const text = decodeXmlEntities(sMatch[2]).trim();
+      const rawSpanText = decodeXmlEntities(sMatch[2]);
+      const text = rawSpanText.trim();
       if (sBegin && text) {
         const nextSlice = pBody.slice(leafSpanRe.lastIndex);
-        const noSpaceAfter = /^<span\b/i.test(nextSlice);
+        const hasTrailingSpace = /\s$/.test(rawSpanText);
+        const nextHasLeadingSpace = /^<span\b[^>]*>\s/i.test(nextSlice);
+        const noSpaceAfter =
+          !hasTrailingSpace && !nextHasLeadingSpace && /^<span\b/i.test(nextSlice);
         const word: LyricsWord = {
           startMs: parseClockToMs(sBegin),
           endMs: sEnd ? parseClockToMs(sEnd) : parseClockToMs(sBegin),
@@ -87,14 +172,23 @@ export function parseTtml(xml: string): LyricsLine[] {
       }
     }
 
+    if (!begin && words.length === 0) continue;
+
     const plainText = decodeXmlEntities(pBody.replace(/<[^>]+>/g, ""))
       .replace(/\s+/g, " ")
       .trim();
     if (!plainText) continue;
 
+    const lineStartMs = begin ? parseClockToMs(begin) : words[0]!.startMs;
+    const lineEndMs = end
+      ? parseClockToMs(end)
+      : words.length > 0
+        ? words[words.length - 1]!.endMs
+        : undefined;
+
     lines.push({
-      startMs: parseClockToMs(begin),
-      endMs: end ? parseClockToMs(end) : undefined,
+      startMs: lineStartMs,
+      endMs: lineEndMs,
       text: plainText,
       words: words.length > 0 ? words : undefined,
     });

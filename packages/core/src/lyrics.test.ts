@@ -5,10 +5,15 @@ import {
   formatTime,
   interleaveRecommendations,
   normalizeAudioQuality,
+  normalizeSeasonalTheme,
+  parseProfileSubtitle,
   parseYouTubeTrackCredits,
   pickOfficialMusicVideo,
+  rankTasteRecommendations,
   requiresYtMusicAccount,
+  resolveActiveSeason,
   selectAudioFormatByQuality,
+  selectTasteSeeds,
   upgradeThumbnailUrl,
   type Track,
 } from "./types.ts";
@@ -22,6 +27,32 @@ test("parseLrc parses centiseconds and repeated timestamps", () => {
   assert.deepEqual(lines[2], { startMs: 62100, text: "Chorus" });
 });
 
+test("parseLrc extracts Enhanced LRC inline word timestamps and syllable spacing", () => {
+  const input = "[00:01.00]<00:01.00>ev<00:01.35>ery <00:01.80>light\n[00:02.50]Second line";
+  const lines = parseLrc(input);
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0].text, "every light");
+  assert.equal(lines[0].endMs, 2500);
+  assert.equal(lines[0].words?.length, 3);
+  assert.deepEqual(lines[0].words?.[0], {
+    startMs: 1000,
+    endMs: 1350,
+    text: "ev",
+    noSpaceAfter: true,
+  });
+  assert.deepEqual(lines[0].words?.[1], {
+    startMs: 1350,
+    endMs: 1800,
+    text: "ery",
+  });
+  assert.deepEqual(lines[0].words?.[2], {
+    startMs: 1800,
+    endMs: 2500,
+    text: "light",
+  });
+  assert.equal(lines[1].words, undefined);
+});
+
 test("parseTtml extracts word-synced lines", () => {
   const xml = `
     <tt><body><div>
@@ -29,14 +60,21 @@ test("parseTtml extracts word-synced lines", () => {
         <span begin="00:01.200" end="00:02.000">Every</span>
         <span begin="00:02.100" end="00:03.400">light &amp; sound</span>
       </p>
+      <p>
+        <span begin='1200ms' end='2.0s'>Hello </span><span begin='00:02.000' end='00:02.600'>world</span>
+      </p>
     </div></body></tt>
   `;
   const lines = parseTtml(xml);
-  assert.equal(lines.length, 1);
+  assert.equal(lines.length, 2);
   assert.equal(lines[0].startMs, 1200);
   assert.equal(lines[0].text, "Every light & sound");
   assert.equal(lines[0].words?.length, 2);
   assert.equal(lines[0].words?.[1].text, "light & sound");
+  assert.equal(lines[1].startMs, 1200);
+  assert.equal(lines[1].endMs, 2600);
+  assert.equal(lines[1].text, "Hello world");
+  assert.equal(lines[1].words?.[0].noSpaceAfter, undefined);
 });
 
 test("parseTtml preserves adjacent syllable spacing and nested spans", () => {
@@ -149,6 +187,10 @@ test("upgradeThumbnailUrl upgrades low-res cover URLs to pre-cached HD while pre
   assert.equal(
     upgradeThumbnailUrl("https://yt3.googleusercontent.com/art=w540-h225-p-l90-rj"),
     "https://yt3.googleusercontent.com/art=w544-h544-p-l90-rj",
+  );
+  assert.equal(
+    upgradeThumbnailUrl("https://yt3.googleusercontent.com/abc=w120-c-h120-k-c0x00ffffff-no-l90-rj"),
+    "https://yt3.googleusercontent.com/abc=w544-c-h544-k-c0x00ffffff-no-l90-rj",
   );
   assert.equal(
     upgradeThumbnailUrl("https://lh3.googleusercontent.com/def=s120"),
@@ -338,4 +380,101 @@ test("selectAudioFormatByQuality picks appropriate bitrates across tiers", () =>
   assert.equal(selectAudioFormatByQuality(hifiFormats, "normal")?.itag, 250);
   assert.equal(selectAudioFormatByQuality(hifiFormats, "high")?.itag, 251);
   assert.equal(selectAudioFormatByQuality(hifiFormats, "hifi")?.itag, 999);
+});
+
+test("resolveActiveSeason and normalizeSeasonalTheme handle manual and calendar auto modes", () => {
+  assert.equal(normalizeSeasonalTheme("winter"), "winter");
+  assert.equal(normalizeSeasonalTheme("summer"), "summer");
+  assert.equal(normalizeSeasonalTheme("off"), "off");
+  assert.equal(normalizeSeasonalTheme("auto"), "auto");
+  assert.equal(normalizeSeasonalTheme("invalid"), "off");
+
+  assert.equal(resolveActiveSeason("off", new Date("2026-12-05T00:00:00Z")), null);
+  assert.equal(resolveActiveSeason("winter", new Date("2026-07-15T00:00:00Z")), "winter");
+  assert.equal(resolveActiveSeason("summer", new Date("2026-12-05T00:00:00Z")), "summer");
+  assert.equal(resolveActiveSeason("auto", new Date("2026-12-05T00:00:00Z")), "winter");
+  assert.equal(resolveActiveSeason("auto", new Date("2026-01-20T00:00:00Z")), "winter");
+  assert.equal(resolveActiveSeason("auto", new Date("2026-07-20T00:00:00Z")), "summer");
+});
+
+test("parseProfileSubtitle extracts handles, strips Profile prefix, and formats subscriber counts", () => {
+  assert.deepEqual(parseProfileSubtitle("Profile • @Bubood89"), {
+    handle: "@Bubood89",
+    subtitle: "@Bubood89",
+  });
+  assert.deepEqual(parseProfileSubtitle("17.3K"), {
+    subtitle: "17.3K subscribers",
+  });
+  assert.deepEqual(parseProfileSubtitle("0"), {});
+  assert.deepEqual(parseProfileSubtitle("Profile"), {});
+});
+
+test("selectTasteSeeds prioritizes recurring vibe and likes over a single random play and diversifies artists", () => {
+  const mk = (id: string, artist: string): Track => ({
+    id: `ytmusic:${id}`,
+    sourceType: "ytmusic",
+    sourceId: id,
+    title: `Song ${id}`,
+    artist,
+    durationSec: 200,
+    thumbnailUrl: "",
+  });
+
+  const seeds = selectTasteSeeds(
+    {
+      recentlyPlayed: [
+        mk("outlier1", "Random Polka Band"),
+        mk("niki2", "NIKI"),
+        mk("niki1", "NIKI"),
+        mk("lany1", "LANY"),
+        mk("keshi1", "keshi"),
+      ],
+      likedTracks: [mk("niki1", "NIKI"), mk("lany1", "LANY")],
+      playlistTracks: [mk("keshi1", "keshi")],
+      trackPlayCounts: {
+        outlier1: 1,
+        niki1: 6,
+        niki2: 5,
+        lany1: 4,
+        keshi1: 4,
+      },
+      artistPlayCounts: {
+        "random polka band": 1,
+        niki: 11,
+        lany: 4,
+        keshi: 4,
+      },
+    },
+    3,
+  );
+
+  // Core vibe artists (NIKI, LANY, keshi) win over the 1-off outlier click and pick 1 per artist first
+  assert.deepEqual(seeds, ["niki1", "lany1", "keshi1"]);
+});
+
+test("rankTasteRecommendations boosts cross-seed vibe consensus and caps per-artist flooding", () => {
+  const mk = (id: string, artist: string): Track => ({
+    id: `ytmusic:${id}`,
+    sourceType: "ytmusic",
+    sourceId: id,
+    title: `Song ${id}`,
+    artist,
+    durationSec: 200,
+    thumbnailUrl: "",
+  });
+
+  const ranked = rankTasteRecommendations(
+    [
+      [mk("seed1", "NIKI"), mk("outlierA", "Outlier"), mk("sharedHit", "Daniel Caesar"), mk("sza1", "SZA")],
+      [mk("sharedHit", "Daniel Caesar"), mk("sza2", "SZA"), mk("flood1", "Flood"), mk("flood2", "Flood"), mk("flood3", "Flood")],
+      [mk("sza3", "SZA"), mk("sharedHit", "Daniel Caesar")],
+    ],
+    ["seed1"],
+    5,
+  );
+
+  assert.equal(ranked[0]?.sourceId, "sharedHit");
+  assert.equal(ranked.some((t) => t.sourceId === "seed1"), false);
+  assert.ok(ranked.filter((t) => t.artist === "SZA").length <= 2);
+  assert.ok(ranked.filter((t) => t.artist === "Flood").length <= 2);
 });

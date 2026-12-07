@@ -3,12 +3,15 @@ import type { LyricsData } from "@muze/core";
 const DB_NAME = "muze-cache";
 const DB_VERSION = 1;
 const STORE = "lyrics";
-const TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const SCHEMA_VERSION = 2;
+const TTL_WORD_MS = 14 * 24 * 60 * 60 * 1000;
+const TTL_FALLBACK_MS = 45 * 60 * 1000;
 
 interface CachedLyricsEntry {
   trackId: string;
   data: LyricsData;
   cachedAt: number;
+  schemaVersion?: number;
 }
 
 function openDb(): Promise<IDBDatabase | null> {
@@ -47,7 +50,13 @@ export async function getCachedLyrics(
           resolve(null);
           return;
         }
-        if (Date.now() - entry.cachedAt > TTL_MS) {
+        // Re-fetch pre-v2 fallback entries so songs previously stuck on line/plain upgrade to word sync
+        if (entry.data.syncType !== "word" && entry.schemaVersion !== SCHEMA_VERSION) {
+          resolve(null);
+          return;
+        }
+        const ttl = entry.data.syncType === "word" ? TTL_WORD_MS : TTL_FALLBACK_MS;
+        if (Date.now() - entry.cachedAt > ttl) {
           resolve(null);
           return;
         }
@@ -72,7 +81,12 @@ export async function setCachedLyrics(trackId: string, data: LyricsData): Promis
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction(STORE, "readwrite");
-      tx.objectStore(STORE).put({ trackId, data, cachedAt: Date.now() } satisfies CachedLyricsEntry);
+      tx.objectStore(STORE).put({
+        trackId,
+        data,
+        cachedAt: Date.now(),
+        schemaVersion: SCHEMA_VERSION,
+      } satisfies CachedLyricsEntry);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     } catch {

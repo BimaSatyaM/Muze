@@ -9,10 +9,12 @@ import {
   getHomeFeedData,
   getInnertube,
   getPersonalizedRecommendations,
+  getProfileDetail,
   getRemotePlaylist,
   getSearchSuggestions,
   getTrackDetails,
   getTrackRadio,
+  resetInnertubeSession,
   resolveAudioStream,
   resolveVideoStream,
   searchCatalog,
@@ -68,6 +70,7 @@ const STREAM_CACHE_MAX = 50;
 // Bounded head-chunk cache holds opening 256KB (moov atom + initial audio) for instant play start
 const HEAD_BYTES = 262144;
 const HEAD_CACHE_MAX = 12;
+const STREAM_CHUNK_BYTES = 2 * 1024 * 1024;
 
 interface HeadChunk {
   bytes: Uint8Array<ArrayBuffer>;
@@ -133,14 +136,23 @@ async function fetchWithRefresh(
   quality: AudioQuality,
   headers: Record<string, string>,
   signal?: AbortSignal,
+  forceRefresh = false,
 ): Promise<{ source: StreamSource; upstream: Response }> {
   const key = streamCacheKey(videoId, kind, quality);
-  let source = await getCachedStream(videoId, kind, quality);
+  if (forceRefresh) {
+    streamCache.delete(key);
+    headCache.delete(key);
+  }
+  let source = await getCachedStream(videoId, kind, quality, forceRefresh);
   let upstream = await fetch(source.url, { headers, signal });
 
-  // Stale or throttled cached URL: evict and re-resolve once before failing
+  // Stale or throttled cached URL: evict, rotate expired session if needed, and re-resolve once
   if (upstream.status === 403 || upstream.status === 410) {
     streamCache.delete(key);
+    headCache.delete(key);
+    if (forceRefresh) {
+      resetInnertubeSession();
+    }
     source = await getCachedStream(videoId, kind, quality, true);
     upstream = await fetch(source.url, { headers, signal });
   }
@@ -214,7 +226,7 @@ app.get("/api/search/browse", async (c) => {
 app.get("/api/search/suggestions", async (c) => {
   const q = c.req.query("q")?.trim();
   if (!q) {
-    return c.json({ queries: [], tracks: [], artists: [], albums: [] });
+    return c.json({ queries: [], tracks: [], artists: [], albums: [], playlists: [], profiles: [] });
   }
   try {
     const suggestions = await cachedAsync(
@@ -226,7 +238,7 @@ app.get("/api/search/suggestions", async (c) => {
     );
     return c.json(suggestions);
   } catch {
-    return c.json({ queries: [], tracks: [], artists: [], albums: [] });
+    return c.json({ queries: [], tracks: [], artists: [], albums: [], playlists: [], profiles: [] });
   }
 });
 
@@ -280,6 +292,23 @@ app.get("/api/artists/:id", async (c) => {
   }
 });
 
+app.get("/api/profiles/:id", async (c) => {
+  const id = c.req.param("id");
+  if (!/^[\w-]{6,64}$/.test(id)) {
+    return c.json({ error: "Invalid profile id" }, 400);
+  }
+  try {
+    const profile = await cachedAsync(profileCache, id, HOME_TTL_MS, 40, () => getProfileDetail(id));
+    if (!profile) {
+      return c.json({ error: "Profile not found" }, 404);
+    }
+    return c.json({ profile });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Failed to load profile";
+    return c.json({ error: message }, 502);
+  }
+});
+
 app.get("/api/tracks/:id/prepare", async (c) => {
   const videoId = c.req.param("id");
   if (!/^[\w-]{6,20}$/.test(videoId)) {
@@ -308,106 +337,62 @@ app.get("/api/tracks/:id/stream", async (c) => {
     return c.json({ error: "Invalid track id" }, 400);
   }
   const requireVideo = c.req.query("video") === "1";
+  const forceRefresh = c.req.query("refresh") === "1";
   const kind: StreamKind = requireVideo ? "video" : "audio";
   const quality = requireVideo ? "hifi" : normalizeAudioQuality(c.req.query("quality"));
   const cacheKey = streamCacheKey(videoId, kind, quality);
 
   try {
+    if (forceRefresh) {
+      streamCache.delete(cacheKey);
+      headCache.delete(cacheKey);
+    }
+
     const range = c.req.header("range");
     const match = range?.match(/^bytes=(\d+)-(\d*)$/);
     const start = match ? Number(match[1]) : 0;
     const end = match && match[2] ? Number(match[2]) : undefined;
 
-    const cachedHead = headCache.get(cacheKey);
+    const cachedHead = !forceRefresh ? headCache.get(cacheKey) : undefined;
     const freshHead = cachedHead && cachedHead.expiresAt > Date.now() ? cachedHead : undefined;
 
-    if (freshHead && start === 0) {
+    // Serve warmed opening slice directly as HTTP 206 so the browser plays immediately and pipelines bytes=262144- natively
+    if (freshHead && match && start === 0 && freshHead.bytes.byteLength > 0) {
       if (requireVideo && !freshHead.mimeType.startsWith("video/")) {
         return c.json({ error: "No video stream available" }, 404);
       }
-      if (match && end !== undefined && end < freshHead.bytes.byteLength) {
-        const slice = freshHead.bytes.slice(0, end + 1);
+      const maxHeadEnd = freshHead.bytes.byteLength - 1;
+      if (end === undefined || end <= maxHeadEnd || freshHead.bytes.byteLength >= freshHead.totalLength) {
+        const sliceEnd = end !== undefined ? Math.min(end, maxHeadEnd) : maxHeadEnd;
+        const slice =
+          sliceEnd === maxHeadEnd ? freshHead.bytes : freshHead.bytes.subarray(0, sliceEnd + 1);
         const headers = new Headers();
         headers.set("Content-Type", freshHead.mimeType);
         headers.set("Accept-Ranges", "bytes");
         headers.set("Content-Length", String(slice.byteLength));
-        headers.set("Content-Range", `bytes 0-${end}/${freshHead.totalLength}`);
+        headers.set("Content-Range", `bytes 0-${sliceEnd}/${freshHead.totalLength}`);
         applyStreamMetaHeaders(headers, freshHead);
-        return new Response(slice, { status: 206, headers });
+        return new Response(slice.slice(), { status: 206, headers });
       }
-
-      if (freshHead.bytes.byteLength >= freshHead.totalLength) {
-        const headers = new Headers();
-        headers.set("Content-Type", freshHead.mimeType);
-        headers.set("Accept-Ranges", "bytes");
-        headers.set("Content-Length", String(freshHead.bytes.byteLength));
-        if (match) {
-          headers.set(
-            "Content-Range",
-            `bytes 0-${freshHead.totalLength - 1}/${freshHead.totalLength}`,
-          );
-        }
-        applyStreamMetaHeaders(headers, freshHead);
-        return new Response(freshHead.bytes.slice(), { status: match ? 206 : 200, headers });
-      }
-
-      const respEnd =
-        end !== undefined ? Math.min(end, freshHead.totalLength - 1) : freshHead.totalLength - 1;
-      const respLength = respEnd + 1;
-      const tailRange = `bytes=${freshHead.bytes.byteLength}-${end !== undefined ? respEnd : ""}`;
-      const tailAc = new AbortController();
-      let tailReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-      let tailPromise: Promise<Response> | null = null;
-
-      const body = new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(freshHead.bytes);
-          tailPromise = fetchWithRefresh(videoId, kind, quality, { Range: tailRange }, tailAc.signal).then(
-            ({ upstream }) => upstream,
-          );
-        },
-        async pull(controller) {
-          if (!tailReader) {
-            const upstream = await tailPromise!;
-            if (!upstream.ok && upstream.status !== 206) {
-              streamCache.delete(cacheKey);
-              controller.error(new Error(`Upstream returned ${upstream.status}`));
-              return;
-            }
-            if (!upstream.body) {
-              controller.close();
-              return;
-            }
-            tailReader = upstream.body.getReader();
-          }
-          const { done, value } = await tailReader.read();
-          if (done) {
-            controller.close();
-            return;
-          }
-          controller.enqueue(value);
-        },
-        cancel() {
-          tailAc.abort();
-          void tailReader?.cancel().catch(() => {});
-        },
-      });
-
-      const headers = new Headers();
-      headers.set("Content-Type", freshHead.mimeType);
-      headers.set("Accept-Ranges", "bytes");
-      headers.set("Content-Length", String(respLength));
-      if (match) {
-        headers.set("Content-Range", `bytes 0-${respEnd}/${freshHead.totalLength}`);
-      }
-      applyStreamMetaHeaders(headers, freshHead);
-      return new Response(body, { status: match ? 206 : 200, headers });
     }
 
     const upstreamHeaders: Record<string, string> = {};
-    if (range) upstreamHeaders["Range"] = range;
+    if (match) {
+      // Bounded 2MB range slices avoid googlevideo open-range bandwidth throttling and socket stalls
+      const boundedEnd = end !== undefined ? end : start + STREAM_CHUNK_BYTES - 1;
+      upstreamHeaders["Range"] = `bytes=${start}-${boundedEnd}`;
+    } else if (range) {
+      upstreamHeaders["Range"] = range;
+    }
 
-    const { source, upstream } = await fetchWithRefresh(videoId, kind, quality, upstreamHeaders);
+    const { source, upstream } = await fetchWithRefresh(
+      videoId,
+      kind,
+      quality,
+      upstreamHeaders,
+      undefined,
+      forceRefresh,
+    );
 
     if (!upstream.ok && upstream.status !== 206) {
       streamCache.delete(cacheKey);
@@ -494,6 +479,7 @@ const suggestionsCache = createResourceCache<Awaited<ReturnType<typeof getSearch
 const browseCoversCache = createResourceCache<Record<string, string>>();
 const albumCache = createResourceCache<Awaited<ReturnType<typeof getAlbumDetail>>>();
 const artistCache = createResourceCache<Awaited<ReturnType<typeof getArtistDetail>>>();
+const profileCache = createResourceCache<Awaited<ReturnType<typeof getProfileDetail>>>();
 const homeFeedCache = createResourceCache<HomeFeedData>();
 const forYouCache = createResourceCache<Track[]>();
 const remotePlaylistCache = createResourceCache<RemotePlaylistDetail | null>();
@@ -521,18 +507,27 @@ app.get("/api/home/for-you", async (c) => {
         .map((s) => s.trim())
         .filter((s) => /^[\w-]{6,20}$/.test(s)),
     ),
-  ).slice(0, 3);
+  ).slice(0, 5);
   if (seeds.length === 0) {
     return c.json({ tracks: [] });
   }
+  const rawExclude = c.req.query("exclude")?.trim() ?? "";
+  const exclude = Array.from(
+    new Set(
+      rawExclude
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => /^[\w-]{6,20}$/.test(s)),
+    ),
+  ).slice(0, 30);
 
   try {
     const tracks = await cachedAsync(
       forYouCache,
-      seeds.join(","),
+      `${seeds.join(",")}::${exclude.join(",")}`,
       HOME_TTL_MS,
       50,
-      () => getPersonalizedRecommendations(seeds, 16),
+      () => getPersonalizedRecommendations(seeds, 16, exclude),
     );
     return c.json({ tracks });
   } catch (err) {
@@ -638,14 +633,24 @@ app.get("/api/lyrics", async (c) => {
     return c.json({ error: "Missing title or artist" }, 400);
   }
   const videoId = c.req.query("videoId")?.trim();
+  const album = c.req.query("album")?.trim() || undefined;
   const durationRaw = c.req.query("duration");
-  const durationSec = durationRaw ? Number(durationRaw) : undefined;
+  const parsedDuration = durationRaw ? Number(durationRaw) : Number.NaN;
+  const durationSec = Number.isFinite(parsedDuration) && parsedDuration > 0 ? parsedDuration : undefined;
   const spicyKey = c.req.header("x-spicy-lyrics-key")?.trim();
-  const cacheKey = `${videoId ?? ""}::${title.toLowerCase()}::${artist.toLowerCase()}::${spicyKey ?? ""}`;
+  const cacheKey = `v2::${videoId ?? ""}::${title.toLowerCase()}::${artist.toLowerCase()}::${(album ?? "").toLowerCase()}::${durationSec ? Math.round(durationSec) : 0}::${spicyKey ?? ""}`;
 
   const lyrics = await cachedAsync(lyricsCache, cacheKey, DETAILS_TTL_MS, 200, () =>
-    fetchLyrics({ videoId, title, artist, durationSec }, spicyKey),
+    fetchLyrics({ videoId, title, artist, album, durationSec }, spicyKey),
   );
+  if (!lyrics) {
+    lyricsCache.entries.delete(cacheKey);
+  } else if (lyrics.syncType !== "word") {
+    const entry = lyricsCache.entries.get(cacheKey);
+    if (entry) {
+      entry.expiresAt = Math.min(entry.expiresAt, Date.now() + 2 * 60 * 1000);
+    }
+  }
   return c.json({ lyrics });
 });
 

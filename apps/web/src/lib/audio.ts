@@ -4,9 +4,12 @@ import { usePlayerStore } from "../store/player.ts";
 
 type TimeListener = (currentTime: number, duration: number) => void;
 
+type DesktopAction = "toggle" | "next" | "prev";
+
 const globalAudio = globalThis as typeof globalThis & {
   __muzeAudioEngine__?: AudioEngine;
   __muzeAudioListeners__?: Set<TimeListener>;
+  __MUZE_DESKTOP_ACTION__?: (action: DesktopAction) => void;
 };
 // Persist subscribers across Vite HMR so mounted UI components stay synced
 const sharedListeners = (globalAudio.__muzeAudioListeners__ ??= new Set<TimeListener>());
@@ -592,6 +595,15 @@ globalAudio.__muzeAudioEngine__?.destroy();
 
 export const audioEngine = new AudioEngine();
 globalAudio.__muzeAudioEngine__ = audioEngine;
+globalAudio.__MUZE_DESKTOP_ACTION__ = (action: DesktopAction) => {
+  if (action === "toggle") {
+    usePlayerStore.getState().togglePlay();
+  } else if (action === "next") {
+    usePlayerStore.getState().nextTrack();
+  } else if (action === "prev") {
+    audioEngine.restartOrPrev();
+  }
+};
 
 const hot = (import.meta as ImportMeta & { hot?: { dispose: (cb: () => void) => void } }).hot;
 if (hot) {

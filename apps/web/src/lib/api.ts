@@ -15,11 +15,54 @@ import type {
 } from "@muze/core";
 import { usePlayerStore } from "../store/player.ts";
 
+interface MuzeWindowGlobals {
+  __MUZE_API_BASE__?: string;
+  __MUZE_DESKTOP_PORT__?: number;
+  __TAURI_INTERNALS__?: unknown;
+}
+
+export function isDesktopInProcess(): boolean {
+  return typeof (globalThis as typeof globalThis & MuzeWindowGlobals).__MUZE_DESKTOP_PORT__ === "number";
+}
+
+let desktopApiPromise: Promise<typeof import("./desktopApi.ts")> | null = null;
+
+function loadDesktopApi(): Promise<typeof import("./desktopApi.ts")> {
+  return (desktopApiPromise ??= import("./desktopApi.ts"));
+}
+
+if (isDesktopInProcess()) {
+  void loadDesktopApi();
+}
+
+export function getApiBase(): string {
+  const g = globalThis as typeof globalThis & MuzeWindowGlobals;
+  if (typeof g.__MUZE_DESKTOP_PORT__ === "number") {
+    return `http://127.0.0.1:${g.__MUZE_DESKTOP_PORT__}`;
+  }
+  const injected = g.__MUZE_API_BASE__?.trim();
+  if (injected) return injected.replace(/\/+$/, "");
+  const metaEnv = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
+  const envBase = metaEnv?.VITE_API_BASE?.trim();
+  if (envBase) return envBase.replace(/\/+$/, "");
+  if (g.__TAURI_INTERNALS__) return "http://127.0.0.1:3001";
+  return "";
+}
+
+export function apiUrl(path: string): string {
+  const base = getApiBase();
+  return base ? `${base}${path}` : path;
+}
+
 export async function getBrowseCovers(
   moods: ReadonlyArray<{ label: string; query: string }>,
 ): Promise<Record<string, string>> {
+  if (isDesktopInProcess()) {
+    const desktop = await loadDesktopApi();
+    return desktop.desktopGetBrowseCovers();
+  }
   try {
-    const res = await fetch("/api/search/browse");
+    const res = await fetch(apiUrl("/api/search/browse"));
     if (res.ok) {
       const data = (await res.json()) as { covers?: Record<string, string> };
       return data.covers ?? {};
@@ -52,7 +95,11 @@ export async function getSearchSuggestions(
   query: string,
   signal?: AbortSignal,
 ): Promise<SearchSuggestions> {
-  const res = await fetch(`/api/search/suggestions?q=${encodeURIComponent(query)}`, { signal });
+  if (isDesktopInProcess()) {
+    const desktop = await loadDesktopApi();
+    return desktop.desktopGetSearchSuggestions(query);
+  }
+  const res = await fetch(apiUrl(`/api/search/suggestions?q=${encodeURIComponent(query)}`), { signal });
   if (res.ok) {
     return (await res.json()) as SearchSuggestions;
   }
@@ -71,7 +118,11 @@ export async function getSearchSuggestions(
 }
 
 export async function searchCatalog(query: string, signal?: AbortSignal): Promise<SearchResults> {
-  const res = await fetch(`/api/search?q=${encodeURIComponent(query)}`, { signal });
+  if (isDesktopInProcess()) {
+    const desktop = await loadDesktopApi();
+    return desktop.desktopSearchCatalog(query);
+  }
+  const res = await fetch(apiUrl(`/api/search?q=${encodeURIComponent(query)}`), { signal });
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error ?? `Search failed (${res.status})`);
@@ -80,7 +131,11 @@ export async function searchCatalog(query: string, signal?: AbortSignal): Promis
 }
 
 export async function getAlbum(id: string): Promise<AlbumDetail> {
-  const res = await fetch(`/api/albums/${encodeURIComponent(id)}`);
+  if (isDesktopInProcess()) {
+    const desktop = await loadDesktopApi();
+    return desktop.desktopGetAlbum(id);
+  }
+  const res = await fetch(apiUrl(`/api/albums/${encodeURIComponent(id)}`));
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error ?? `Failed to load album (${res.status})`);
@@ -90,7 +145,11 @@ export async function getAlbum(id: string): Promise<AlbumDetail> {
 }
 
 export async function getArtist(id: string): Promise<ArtistDetail> {
-  const res = await fetch(`/api/artists/${encodeURIComponent(id)}`);
+  if (isDesktopInProcess()) {
+    const desktop = await loadDesktopApi();
+    return desktop.desktopGetArtist(id);
+  }
+  const res = await fetch(apiUrl(`/api/artists/${encodeURIComponent(id)}`));
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error ?? `Failed to load artist (${res.status})`);
@@ -100,7 +159,11 @@ export async function getArtist(id: string): Promise<ArtistDetail> {
 }
 
 export async function getProfile(id: string): Promise<ProfileDetail> {
-  const res = await fetch(`/api/profiles/${encodeURIComponent(id)}`);
+  if (isDesktopInProcess()) {
+    const desktop = await loadDesktopApi();
+    return desktop.desktopGetProfile(id);
+  }
+  const res = await fetch(apiUrl(`/api/profiles/${encodeURIComponent(id)}`));
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error ?? `Failed to load profile (${res.status})`);
@@ -110,7 +173,11 @@ export async function getProfile(id: string): Promise<ProfileDetail> {
 }
 
 export async function getHomeFeed(): Promise<HomeFeedData> {
-  const res = await fetch("/api/home/feed");
+  if (isDesktopInProcess()) {
+    const desktop = await loadDesktopApi();
+    return desktop.desktopGetHomeFeed();
+  }
+  const res = await fetch(apiUrl("/api/home/feed"));
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error ?? `Failed to load home feed (${res.status})`);
@@ -124,12 +191,16 @@ export async function getForYouTracks(
   excludeIds: string[] = [],
 ): Promise<Track[]> {
   if (seedIds.length === 0) return [];
+  if (isDesktopInProcess()) {
+    const desktop = await loadDesktopApi();
+    return desktop.desktopGetForYouTracks(seedIds, excludeIds);
+  }
   try {
     const params = new URLSearchParams({ seeds: seedIds.slice(0, 5).join(",") });
     if (excludeIds.length > 0) {
       params.set("exclude", excludeIds.slice(0, 25).join(","));
     }
-    const res = await fetch(`/api/home/for-you?${params}`);
+    const res = await fetch(apiUrl(`/api/home/for-you?${params}`));
     if (!res.ok) return [];
     const data = (await res.json()) as { tracks?: Track[] };
     return Array.isArray(data.tracks) ? data.tracks : [];
@@ -139,7 +210,11 @@ export async function getForYouTracks(
 }
 
 export async function getRemotePlaylist(id: string): Promise<RemotePlaylistDetail> {
-  const res = await fetch(`/api/playlists/${encodeURIComponent(id)}`);
+  if (isDesktopInProcess()) {
+    const desktop = await loadDesktopApi();
+    return desktop.desktopGetRemotePlaylist(id);
+  }
+  const res = await fetch(apiUrl(`/api/playlists/${encodeURIComponent(id)}`));
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error ?? `Failed to load playlist (${res.status})`);
@@ -149,9 +224,13 @@ export async function getRemotePlaylist(id: string): Promise<RemotePlaylistDetai
 }
 
 export async function getTrackDetails(track: Track): Promise<TrackDetails> {
+  if (isDesktopInProcess()) {
+    const desktop = await loadDesktopApi();
+    return desktop.desktopGetTrackDetails(track);
+  }
   const params = new URLSearchParams({ artist: track.artist });
   if (track.artistId) params.set("artistId", track.artistId);
-  const res = await fetch(`/api/tracks/${encodeURIComponent(track.sourceId)}/details?${params}`);
+  const res = await fetch(apiUrl(`/api/tracks/${encodeURIComponent(track.sourceId)}/details?${params}`));
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error ?? `Failed to load track details (${res.status})`);
@@ -161,8 +240,12 @@ export async function getTrackDetails(track: Track): Promise<TrackDetails> {
 }
 
 export async function getTrackRadio(sourceId: string): Promise<Track[]> {
+  if (isDesktopInProcess()) {
+    const desktop = await loadDesktopApi();
+    return desktop.desktopGetTrackRadio(sourceId);
+  }
   try {
-    const res = await fetch(`/api/tracks/${encodeURIComponent(sourceId)}/radio`);
+    const res = await fetch(apiUrl(`/api/tracks/${encodeURIComponent(sourceId)}/radio`));
     if (!res.ok) return [];
     const data = (await res.json()) as { tracks?: Track[] };
     return Array.isArray(data.tracks) ? data.tracks : [];
@@ -178,14 +261,18 @@ export function getStreamUrl(
 ): string {
   const q = quality ?? usePlayerStore.getState().audioQuality;
   const bust = refreshAttempt && refreshAttempt > 0 ? `&refresh=1&retry=${refreshAttempt}` : "";
-  return `/api/tracks/${encodeURIComponent(sourceId)}/stream?quality=${encodeURIComponent(q)}${bust}`;
+  return apiUrl(`/api/tracks/${encodeURIComponent(sourceId)}/stream?quality=${encodeURIComponent(q)}${bust}`);
 }
 
 export function getVideoStreamUrl(videoId: string): string {
-  return `/api/tracks/${encodeURIComponent(videoId)}/stream?video=1`;
+  return apiUrl(`/api/tracks/${encodeURIComponent(videoId)}/stream?video=1`);
 }
 
 export async function getTrackMusicVideo(track: Track): Promise<TrackMusicVideo | null> {
+  if (isDesktopInProcess()) {
+    const desktop = await loadDesktopApi();
+    return desktop.desktopGetTrackMusicVideo(track);
+  }
   try {
     const params = new URLSearchParams({
       title: track.title,
@@ -193,7 +280,7 @@ export async function getTrackMusicVideo(track: Track): Promise<TrackMusicVideo 
     });
     if (track.artistId) params.set("artistId", track.artistId);
     if (track.durationSec > 0) params.set("duration", String(track.durationSec));
-    const res = await fetch(`/api/tracks/${encodeURIComponent(track.sourceId)}/mv?${params}`);
+    const res = await fetch(apiUrl(`/api/tracks/${encodeURIComponent(track.sourceId)}/mv?${params}`));
     if (!res.ok) return null;
     const data = (await res.json()) as { mv?: TrackMusicVideo | null };
     return data.mv ?? null;
@@ -237,7 +324,19 @@ export function prepareTrack(sourceId: string, quality?: AudioQuality): void {
   if (prev && now - prev < PREPARE_TTL_MS) return;
   preparedAt.set(cacheKey, now);
 
-  void fetch(`/api/tracks/${encodeURIComponent(sourceId)}/prepare?quality=${encodeURIComponent(q)}`, {
+  if (isDesktopInProcess()) {
+    void loadDesktopApi()
+      .then((desktop) => desktop.desktopPrepareTrack(sourceId, q))
+      .then((ok) => {
+        if (!ok) preparedAt.delete(cacheKey);
+      })
+      .catch(() => {
+        preparedAt.delete(cacheKey);
+      });
+    return;
+  }
+
+  void fetch(apiUrl(`/api/tracks/${encodeURIComponent(sourceId)}/prepare?quality=${encodeURIComponent(q)}`), {
     priority: "low",
   } as RequestInit)
     .then((res) => {
@@ -257,7 +356,19 @@ export function prepareVideo(videoId: string): void {
   if (prev && now - prev < PREPARE_TTL_MS) return;
   preparedAt.set(cacheKey, now);
 
-  void fetch(`/api/tracks/${encodeURIComponent(videoId)}/prepare?video=1`, {
+  if (isDesktopInProcess()) {
+    void loadDesktopApi()
+      .then((desktop) => desktop.desktopPrepareVideo(videoId))
+      .then((ok) => {
+        if (!ok) preparedAt.delete(cacheKey);
+      })
+      .catch(() => {
+        preparedAt.delete(cacheKey);
+      });
+    return;
+  }
+
+  void fetch(apiUrl(`/api/tracks/${encodeURIComponent(videoId)}/prepare?video=1`), {
     priority: "low",
   } as RequestInit)
     .then((res) => {
@@ -273,6 +384,10 @@ export async function getLyrics(
   spicyLyricsKey?: string,
   durationOverrideSec?: number,
 ): Promise<LyricsData | null> {
+  if (isDesktopInProcess()) {
+    const desktop = await loadDesktopApi();
+    return desktop.desktopGetLyrics(track, spicyLyricsKey, durationOverrideSec);
+  }
   const params = new URLSearchParams({
     title: track.title,
     artist: track.artist,
@@ -289,7 +404,7 @@ export async function getLyrics(
   if (spicyLyricsKey?.trim()) {
     headers["X-Spicy-Lyrics-Key"] = spicyLyricsKey.trim();
   }
-  const res = await fetch(`/api/lyrics?${params}`, { headers });
+  const res = await fetch(apiUrl(`/api/lyrics?${params}`), { headers });
   if (!res.ok) return null;
   const data = (await res.json()) as { lyrics: LyricsData | null };
   return data.lyrics;

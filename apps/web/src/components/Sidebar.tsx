@@ -18,12 +18,17 @@ export function Sidebar() {
   const queueIndex = usePlayerStore((s) => s.queueIndex);
   const fullscreenLyricsOpen = usePlayerStore((s) => s.fullscreenLyricsOpen);
   const setFullscreenLyricsOpen = usePlayerStore((s) => s.setFullscreenLyricsOpen);
+  const toggleFullscreenLyrics = usePlayerStore((s) => s.toggleFullscreenLyrics);
   const setNowPlayingOpen = usePlayerStore((s) => s.setNowPlayingOpen);
 
   const upcomingCount = queueIndex >= 0 ? Math.max(0, queue.length - queueIndex - 1) : queue.length;
   const nextUp = queueIndex >= 0 ? queue[queueIndex + 1] : queue[0];
   const closeLyrics = () => setFullscreenLyricsOpen(false);
   const openNowPlaying = () => {
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      toggleFullscreenLyrics();
+      return;
+    }
     setFullscreenLyricsOpen(false);
     setNowPlayingOpen(true);
   };
@@ -34,12 +39,16 @@ export function Sidebar() {
         fullscreenLyricsOpen ? "muze-glass-fullscreen" : ""
       }`}
     >
-      <div className="relative flex items-center gap-2.5">
+      <div
+        data-tauri-drag-region="deep"
+        className="relative flex select-none items-center gap-2.5"
+      >
         <img
           src="/muze-logo.svg"
           alt="Muze"
           width={28}
           height={28}
+          draggable={false}
           className="muze-cover-edge h-7 w-7 rounded-md object-cover"
         />
         <span className="text-[21px] font-bold tracking-[-0.03em] text-[var(--text-primary)]">

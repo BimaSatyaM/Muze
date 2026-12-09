@@ -478,3 +478,22 @@ test("rankTasteRecommendations boosts cross-seed vibe consensus and caps per-art
   assert.ok(ranked.filter((t) => t.artist === "SZA").length <= 2);
   assert.ok(ranked.filter((t) => t.artist === "Flood").length <= 2);
 });
+
+test("UnrestrictedHeaders preserves browser-forbidden headers case-insensitively", async () => {
+  const { UnrestrictedHeaders } = await import("./engine-runtime.ts");
+  const hdrs = new UnrestrictedHeaders({
+    Origin: "https://music.youtube.com",
+    "User-Agent": "com.google.ios.youtube/20.10.4",
+  });
+  hdrs.set("Cookie", "VISITOR_INFO1_LIVE=abc");
+  hdrs.append("Accept", "application/json");
+  assert.equal(hdrs.get("origin"), "https://music.youtube.com");
+  assert.equal(hdrs.get("USER-AGENT"), "com.google.ios.youtube/20.10.4");
+  assert.equal(hdrs.get("cookie"), "VISITOR_INFO1_LIVE=abc");
+  assert.equal(hdrs.has("accept"), true);
+
+  const cloned = new UnrestrictedHeaders(hdrs);
+  cloned.delete("COOKIE");
+  assert.equal(cloned.get("cookie"), null);
+  assert.equal(cloned.get("origin"), "https://music.youtube.com");
+});

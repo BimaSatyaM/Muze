@@ -292,6 +292,17 @@ function computeForYouSnapshot(
 }
 
 function syncBrowserFullscreen(open: boolean): void {
+  const tauri = (
+    globalThis as typeof globalThis & {
+      __TAURI_INTERNALS__?: {
+        invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+      };
+    }
+  ).__TAURI_INTERNALS__;
+  if (typeof tauri?.invoke === "function") {
+    void tauri.invoke("plugin:window|set_fullscreen", { label: "main", value: open }).catch(() => {});
+    return;
+  }
   if (typeof document === "undefined") return;
   if (open) {
     if (!document.fullscreenElement) {

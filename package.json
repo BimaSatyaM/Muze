@@ -5,7 +5,9 @@
   "scripts": {
     "dev:api": "pnpm --filter @muze/api dev",
     "dev:web": "pnpm --filter @muze/web dev",
+    "dev:desktop": "pnpm --filter @muze/desktop dev",
     "build": "pnpm -r build",
+    "build:desktop": "pnpm --filter @muze/desktop desktop:build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test"
   },

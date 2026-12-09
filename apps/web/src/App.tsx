@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from "react";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { DesktopWindowControls, isTauriDesktopWindow } from "./components/DesktopWindowControls.tsx";
 import { NowPlayingPanel } from "./components/NowPlayingPanel.tsx";
 import { PlayerDock } from "./components/PlayerDock.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
@@ -118,7 +119,7 @@ function Shell() {
   const seasonalTheme = usePlayerStore((s) => s.seasonalTheme);
   const reduceGlass = usePlayerStore((s) => s.reduceGlass);
   const nowPlayingOpen = usePlayerStore((s) => s.nowPlayingOpen);
-  const toggleNowPlaying = usePlayerStore((s) => s.toggleNowPlaying);
+  const setNowPlayingOpen = usePlayerStore((s) => s.setNowPlayingOpen);
   const fullscreenLyricsOpen = usePlayerStore((s) => s.fullscreenLyricsOpen);
   const immersiveFullscreenOpen = usePlayerStore((s) => s.immersiveFullscreenOpen);
 
@@ -193,11 +194,24 @@ function Shell() {
   }, [nowPlayingOpen, immersiveFullscreenOpen]);
 
   useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const handleViewportChange = () => {
+      if (!mq.matches && usePlayerStore.getState().nowPlayingOpen) {
+        setNowPlayingOpen(false);
+      }
+    };
+    handleViewportChange();
+    mq.addEventListener("change", handleViewportChange);
+    return () => mq.removeEventListener("change", handleViewportChange);
+  }, [setNowPlayingOpen]);
+
+  useEffect(() => {
     const root = document.documentElement;
     root.dataset.palette = palette;
     root.classList.toggle("dark", theme === "dark");
     root.classList.toggle("light", theme === "light");
     root.classList.toggle("reduce-glass", reduceGlass);
+    root.classList.toggle("muze-desktop", isTauriDesktopWindow());
   }, [palette, theme, reduceGlass]);
 
   useEffect(() => {
@@ -272,6 +286,7 @@ function Shell() {
         </Suspense>
       ) : (
         <>
+          <DesktopWindowControls />
           <Sidebar />
 
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -288,13 +303,6 @@ function Shell() {
               <NavLink to="/library" className={({ isActive }) => (isActive ? "text-[var(--primary)]" : "text-[var(--text-secondary)]")}>
                 Library
               </NavLink>
-              <button
-                type="button"
-                onClick={toggleNowPlaying}
-                className={nowPlayingOpen ? "text-[var(--primary)]" : "text-[var(--text-secondary)]"}
-              >
-                Playing
-              </button>
               <NavLink to="/settings" className={({ isActive }) => (isActive ? "text-[var(--primary)]" : "text-[var(--text-secondary)]")}>
                 Settings
               </NavLink>

@@ -345,8 +345,8 @@
 @layer components {
   .muze-glass {
     background: var(--glass-bg);
-    backdrop-filter: blur(28px) saturate(170%);
     -webkit-backdrop-filter: blur(28px) saturate(170%);
+    backdrop-filter: blur(28px) saturate(170%);
     border: 1px solid var(--glass-edge);
     box-shadow: inset 0 1px 0 var(--glass-highlight), var(--glass-shadow);
   }
@@ -363,8 +363,8 @@
 
   .muze-panel-glass {
     background: var(--panel-surface);
-    backdrop-filter: blur(28px) saturate(165%);
     -webkit-backdrop-filter: blur(28px) saturate(165%);
+    backdrop-filter: blur(28px) saturate(165%);
     border: 1px solid var(--panel-edge);
     box-shadow: inset 0 1px 0 var(--panel-highlight), var(--glass-shadow);
   }
@@ -384,8 +384,8 @@
   }
 
   .muze-glass-pill {
-    backdrop-filter: blur(14px) saturate(140%);
     -webkit-backdrop-filter: blur(14px) saturate(140%);
+    backdrop-filter: blur(14px) saturate(140%);
     box-shadow: inset 0 1px 0 var(--glass-highlight);
   }
 
@@ -402,14 +402,14 @@
   .reduce-glass .muze-glass-fullscreen,
   .reduce-glass .muze-glass-pill {
     background: var(--glass-solid);
-    backdrop-filter: none;
     -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 
   .reduce-glass .muze-panel-glass {
     background: var(--panel-solid);
-    backdrop-filter: none;
     -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 
   .reduce-glass .muze-glass::before,
@@ -575,8 +575,8 @@
 
   .muze-container-morph {
     background: var(--panel-solid);
-    backdrop-filter: none;
     -webkit-backdrop-filter: none;
+    backdrop-filter: none;
     box-shadow: var(--nav-shadow);
     transform-origin: 0 0;
     will-change: transform, opacity;
@@ -632,4 +632,12 @@
   .now-playing-open .muze-right-pad {
     padding-right: 364px;
   }
+}
+
+.muze-desktop .muze-now-playing-dock {
+  top: 2.375rem;
+}
+
+.muze-desktop .muze-lyrics-header {
+  padding-top: 2.5rem;
 }

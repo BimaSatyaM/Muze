@@ -112,6 +112,10 @@ export function PlayerDock() {
   };
 
   const handleOpenNowPlaying = () => {
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      toggleFullscreenLyrics();
+      return;
+    }
     if (fullscreenLyricsOpen) {
       setFullscreenLyricsOpen(false);
       setNowPlayingOpen(true);
@@ -298,7 +302,7 @@ export function PlayerDock() {
           aria-label="Now Playing view"
           aria-pressed={nowPlayingOpen && !fullscreenLyricsOpen}
           title="Now Playing view"
-          className={`transition-[color,transform] duration-150 active:scale-90 ${
+          className={`hidden transition-[color,transform] duration-150 active:scale-90 lg:inline-flex ${
             nowPlayingOpen && !fullscreenLyricsOpen
               ? "text-[var(--primary)]"
               : "hover:text-[var(--text-primary)]"

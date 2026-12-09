@@ -32,10 +32,24 @@ import {
 
 export const app = new Hono();
 
+const ALLOWED_ORIGINS = new Set([
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+  "http://tauri.localhost",
+  "https://tauri.localhost",
+  "tauri://localhost",
+]);
+
+function isAllowedOrigin(origin: string): boolean {
+  if (!origin) return true;
+  if (ALLOWED_ORIGINS.has(origin)) return true;
+  return /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(origin);
+}
+
 app.use(
   "/api/*",
   cors({
-    origin: ["http://localhost:5173", "http://127.0.0.1:5173"],
+    origin: (origin) => (isAllowedOrigin(origin) ? origin : "http://localhost:5173"),
     allowMethods: ["GET", "OPTIONS"],
     allowHeaders: ["X-Spicy-Lyrics-Key"],
     exposeHeaders: ["X-Muze-Stream-Mode", "X-Muze-Stream-Bitrate", "X-Muze-Stream-Itag"],
@@ -655,9 +669,11 @@ app.get("/api/lyrics", async (c) => {
 });
 
 const port = Number(process.env.PORT ?? 3001);
+const hostname = process.env.HOST?.trim() || undefined;
 if (process.env.MUZE_NO_SERVE !== "1") {
-  serve({ fetch: app.fetch, port }, (info) => {
-    console.log(`Muze API listening on http://localhost:${info.port}`);
+  serve({ fetch: app.fetch, port, ...(hostname ? { hostname } : {}) }, (info) => {
+    const boundHost = hostname ?? "localhost";
+    console.log(`Muze API listening on http://${boundHost}:${info.port}`);
   });
   // Warm InnerTube + Home feed on boot so first Home open and first play skip cold init
   void getInnertube()

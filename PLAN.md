@@ -14,7 +14,7 @@ Muze is an open-source music player. Stream music without manually downloading o
 - Goal of the MVP: [open]
 - Target users: [open]
 - Project name / branding: Muze [decided]
-- Logo: Liquid Glass M-Note ([docs/design/muze-logo.jpg](./docs/design/muze-logo.jpg)) [decided]
+- Logo: Muze M-Note Squircle ([docs/design/muze-logo.svg](./docs/design/muze-logo.svg), [apps/web/public/muze-logo.svg](./apps/web/public/muze-logo.svg)) [decided, locked]
 
 ## 2. Platforms & Release Order
 
@@ -220,9 +220,9 @@ Accent (`--primary`) appears only on: active nav item, playing row, active lyric
 
 Locked visual source of truth: `Muze.figcraft` (`Page 1`, 72 screens across all 6 themes). Historical palette exploration snapshots (from early Terracotta exploration before flat buttons and Headphones lyrics icon refinements):
 
-| Logo (Liquid Glass M-Note) | Dark, lyrics closed (early ref) | Dark, lyrics open (early ref) | Light, lyrics open (early ref) |
+| Logo (Locked Main M-Note) | Dark, lyrics closed (early ref) | Dark, lyrics open (early ref) | Light, lyrics open (early ref) |
 | :--- | :--- | :--- | :--- |
-| ![](./docs/design/muze-logo.jpg) | ![](./docs/design/terracotta-dark-lyrics-closed.png) | ![](./docs/design/terracotta-dark-lyrics-open.png) | ![](./docs/design/terracotta-light-lyrics-open.png) |
+| ![](./docs/design/muze-logo.svg) | ![](./docs/design/terracotta-dark-lyrics-closed.png) | ![](./docs/design/terracotta-dark-lyrics-open.png) | ![](./docs/design/terracotta-light-lyrics-open.png) |
 
 Values may be tuned during the build. Any change gets written back here.
 

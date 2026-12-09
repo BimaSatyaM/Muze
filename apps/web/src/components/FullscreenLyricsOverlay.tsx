@@ -126,7 +126,7 @@ export function FullscreenLyricsOverlay() {
         className="pointer-events-none absolute inset-0 bg-[var(--scrim)]"
       />
 
-      <header className="relative z-10 flex shrink-0 items-center justify-between gap-4 px-8 pt-7 pb-4 md:pr-14 md:pl-[268px]">
+      <header className="muze-lyrics-header relative z-10 flex shrink-0 items-center justify-between gap-4 px-8 pt-7 pb-4 md:pr-14 md:pl-[268px]">
         {currentTrack ? (
           <div className="flex min-w-0 items-center gap-3.5">
             <img

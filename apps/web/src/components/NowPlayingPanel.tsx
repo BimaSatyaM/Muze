@@ -351,7 +351,7 @@ function NowPlayingPanelContent({
       ref={asideRef}
       aria-label="Now playing"
       aria-hidden={phase === "exiting"}
-      className={`muze-panel-glass fixed inset-x-4 top-4 bottom-[116px] flex flex-col overflow-clip rounded-2xl lg:inset-x-auto lg:right-4 lg:bottom-[120px] lg:w-[324px] ${motionClass}`}
+      className={`muze-panel-glass muze-now-playing-dock fixed top-4 right-4 bottom-[120px] hidden w-[324px] flex-col overflow-clip rounded-2xl lg:flex ${motionClass}`}
     >
       {phase !== "idle" && (
         <div
@@ -441,7 +441,7 @@ function NowPlayingPanelContent({
                 width={284}
                 height={284}
                 onError={handleCoverError}
-                className="muze-cover-edge aspect-square w-full rounded-xl object-cover"
+                className="muze-cover-edge mx-auto aspect-square w-full max-w-[min(284px,36vh)] rounded-xl object-cover"
               />
 
               <div className="flex items-start justify-between gap-3">

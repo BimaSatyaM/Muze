@@ -11,8 +11,7 @@
   "dependencies": {
     "@hono/node-server": "^1.19.1",
     "@muze/core": "workspace:*",
-    "hono": "^4.10.0",
-    "youtubei.js": "^18.3.0"
+    "hono": "^4.10.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
@@ -14,15 +17,20 @@ import {
   getSearchSuggestions,
   getTrackDetails,
   getTrackRadio,
+  getYtMusicAccountProfile,
+  isYtMusicAuthenticated,
   resetInnertubeSession,
   resolveAudioStream,
   resolveVideoStream,
   searchCatalog,
+  setYtMusicCookie,
+  syncYtMusicLibrary,
   type StreamSource,
 } from "./innertube.ts";
 import { fetchLyrics } from "./lyrics.ts";
 import {
   normalizeAudioQuality,
+  normalizeYtMusicCookie,
   type AudioQuality,
   type HomeFeedData,
   type RemotePlaylistDetail,
@@ -50,11 +58,60 @@ app.use(
   "/api/*",
   cors({
     origin: (origin) => (isAllowedOrigin(origin) ? origin : "http://localhost:5173"),
-    allowMethods: ["GET", "OPTIONS"],
-    allowHeaders: ["X-Spicy-Lyrics-Key"],
+    allowMethods: ["GET", "POST", "OPTIONS"],
+    allowHeaders: ["Content-Type", "X-Spicy-Lyrics-Key", "X-Muze-Client"],
     exposeHeaders: ["X-Muze-Stream-Mode", "X-Muze-Stream-Bitrate", "X-Muze-Stream-Itag"],
   }),
 );
+
+function getYtmAuthFilePath(): string | null {
+  const localAppData = process.env.LOCALAPPDATA?.trim();
+  if (localAppData) {
+    return path.join(localAppData, "Muze", "ytm-auth.json");
+  }
+  const home = process.env.HOME?.trim();
+  if (home) {
+    return path.join(home, ".config", "muze", "ytm-auth.json");
+  }
+  return null;
+}
+
+function reloadYtmCookieFromDisk(): void {
+  const authPath = getYtmAuthFilePath();
+  if (!authPath) return;
+  try {
+    if (!fs.existsSync(authPath)) {
+      if (setYtMusicCookie(null)) {
+        streamCache.clear();
+        headCache.clear();
+      }
+      return;
+    }
+    const raw = fs.readFileSync(authPath, "utf8");
+    const parsed = JSON.parse(raw) as { cookie?: string };
+    if (setYtMusicCookie(parsed.cookie ?? null)) {
+      streamCache.clear();
+      headCache.clear();
+    }
+  } catch {
+    // Ignore unreadable auth file
+  }
+}
+
+function writeYtmCookieToDisk(cookie: string | null): void {
+  const authPath = getYtmAuthFilePath();
+  if (!authPath) return;
+  try {
+    if (!cookie) {
+      if (fs.existsSync(authPath)) fs.unlinkSync(authPath);
+      return;
+    }
+    fs.mkdirSync(path.dirname(authPath), { recursive: true });
+    fs.writeFileSync(authPath, JSON.stringify({ cookie }), "utf8");
+  } catch {
+    // Ignore disk persistence failures in dev mode
+  }
+}
 
 type StreamKind = "audio" | "video";
 
@@ -668,6 +725,222 @@ app.get("/api/lyrics", async (c) => {
   return c.json({ lyrics });
 });
 
+app.get("/api/ytm/status", async (c) => {
+  reloadYtmCookieFromDisk();
+  const signedIn = isYtMusicAuthenticated();
+  const account = signedIn ? await getYtMusicAccountProfile() : null;
+  return c.json({ signedIn, account });
+});
+
+app.post("/api/ytm/cookie", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { cookie?: string };
+  const normalized = normalizeYtMusicCookie(body.cookie);
+  if (!normalized) {
+    return c.json({ error: "Invalid YouTube Music cookie (missing SAPISID or SID)" }, 400);
+  }
+  setYtMusicCookie(normalized);
+  writeYtmCookieToDisk(normalized);
+  streamCache.clear();
+  headCache.clear();
+  homeFeedCache.entries.clear();
+  const account = await getYtMusicAccountProfile();
+  return c.json({ ok: true, signedIn: true, account });
+});
+
+app.post("/api/ytm/logout", (c) => {
+  setYtMusicCookie(null);
+  writeYtmCookieToDisk(null);
+  streamCache.clear();
+  headCache.clear();
+  homeFeedCache.entries.clear();
+  return c.json({ ok: true, signedIn: false });
+});
+
+const DISCORD_CLIENT_ID = "1580609963846410381";
+const DISCORD_MUZE_LOGO_URL =
+  "https://raw.githubusercontent.com/BimaSatyaM/Muze/main/docs/design/muze-logo.png";
+
+interface DevDiscordPayload {
+  active: boolean;
+  title?: string;
+  artist?: string;
+  album?: string;
+  thumbnailUrl?: string;
+  sourceId?: string;
+  startTimestamp?: number;
+  endTimestamp?: number;
+}
+
+function clampDiscordField(raw: string | undefined, fallback: string): string {
+  const base = (raw ?? "").trim() || fallback;
+  const chars = Array.from(base);
+  if (chars.length < 2) return `${base} `;
+  if (chars.length > 120) return `${chars.slice(0, 117).join("")}...`;
+  return base;
+}
+
+function encodeDiscordFrame(opcode: number, payload: unknown): Buffer {
+  const body = Buffer.from(JSON.stringify(payload), "utf8");
+  const frame = Buffer.allocUnsafe(8 + body.length);
+  frame.writeUInt32LE(opcode, 0);
+  frame.writeUInt32LE(body.length, 4);
+  body.copy(frame, 8);
+  return frame;
+}
+
+let devDiscordSocket: net.Socket | null = null;
+let devDiscordReady = false;
+let devDiscordConnecting = false;
+let devDiscordPending: DevDiscordPayload | null = null;
+let devDiscordNonce = 0;
+
+function writeDevDiscordActivity(payload: DevDiscordPayload): void {
+  if (!devDiscordSocket || !devDiscordReady) return;
+  devDiscordNonce += 1;
+  const nonce = `muze-dev-${devDiscordNonce}`;
+  if (!payload.active) {
+    devDiscordSocket.write(
+      encodeDiscordFrame(1, {
+        cmd: "SET_ACTIVITY",
+        args: { pid: process.pid, activity: null },
+        nonce,
+      }),
+    );
+    return;
+  }
+
+  const sid = payload.sourceId?.trim();
+  const safeSid = sid && /^[A-Za-z0-9_-]{1,24}$/.test(sid) ? sid : undefined;
+  const thumb = payload.thumbnailUrl?.trim();
+  const largeImage =
+    thumb && thumb.startsWith("https://") && thumb.length <= 256
+      ? thumb
+      : safeSid
+        ? `https://i.ytimg.com/vi/${safeSid}/hqdefault.jpg`
+        : undefined;
+
+  const activity: Record<string, unknown> = {
+    type: 2,
+    status_display_type: 1,
+    details: clampDiscordField(payload.title, "Listening on Muze"),
+    state: clampDiscordField(payload.artist, "Unknown artist"),
+    assets: largeImage
+      ? {
+          large_image: largeImage,
+          large_text: clampDiscordField(payload.album, "Muze"),
+          small_image: DISCORD_MUZE_LOGO_URL,
+          small_text: "Muze",
+        }
+      : {
+          large_image: DISCORD_MUZE_LOGO_URL,
+          large_text: clampDiscordField(payload.album, "Muze"),
+        },
+  };
+  if (
+    typeof payload.startTimestamp === "number" &&
+    typeof payload.endTimestamp === "number" &&
+    payload.endTimestamp > payload.startTimestamp
+  ) {
+    activity.timestamps = {
+      start: payload.startTimestamp,
+      end: payload.endTimestamp,
+    };
+  }
+  if (safeSid) {
+    activity.buttons = [
+      {
+        label: "Listen on YouTube Music",
+        url: `https://music.youtube.com/watch?v=${safeSid}`,
+      },
+    ];
+  }
+
+  devDiscordSocket.write(
+    encodeDiscordFrame(1, {
+      cmd: "SET_ACTIVITY",
+      args: { pid: process.pid, activity },
+      nonce,
+    }),
+  );
+}
+
+function connectDevDiscordPipe(index = 0): void {
+  if (index >= 10) {
+    devDiscordConnecting = false;
+    return;
+  }
+  const pipePath =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\discord-ipc-${index}`
+      : path.join(
+          process.env.XDG_RUNTIME_DIR || process.env.TMPDIR || "/tmp",
+          `discord-ipc-${index}`,
+        );
+  const sock = net.createConnection(pipePath);
+  let settled = false;
+
+  sock.once("connect", () => {
+    sock.write(encodeDiscordFrame(0, { v: 1, client_id: DISCORD_CLIENT_ID }));
+  });
+
+  sock.on("data", () => {
+    if (!settled) {
+      settled = true;
+      devDiscordConnecting = false;
+      devDiscordSocket = sock;
+      devDiscordReady = true;
+      if (devDiscordPending) {
+        writeDevDiscordActivity(devDiscordPending);
+      }
+    }
+  });
+
+  sock.on("error", () => {
+    sock.destroy();
+    if (!settled) {
+      settled = true;
+      connectDevDiscordPipe(index + 1);
+    } else if (devDiscordSocket === sock) {
+      devDiscordSocket = null;
+      devDiscordReady = false;
+    }
+  });
+
+  sock.on("close", () => {
+    if (devDiscordSocket === sock) {
+      devDiscordSocket = null;
+      devDiscordReady = false;
+    }
+  });
+}
+
+app.post("/api/discord/presence", async (c) => {
+  const payload = (await c.req.json().catch(() => ({ active: false }))) as DevDiscordPayload;
+  devDiscordPending = payload;
+  if (devDiscordSocket && devDiscordReady) {
+    writeDevDiscordActivity(payload);
+  } else if (payload.active && !devDiscordConnecting) {
+    devDiscordConnecting = true;
+    connectDevDiscordPipe(0);
+  }
+  return c.json({ ok: true });
+});
+
+app.post("/api/ytm/sync", async (c) => {
+  reloadYtmCookieFromDisk();
+  if (!isYtMusicAuthenticated()) {
+    return c.json({ error: "Sign in to YouTube Music first" }, 401);
+  }
+  try {
+    const sync = await syncYtMusicLibrary();
+    return c.json(sync);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Failed to sync YouTube Music library";
+    return c.json({ error: message }, 502);
+  }
+});
+
+reloadYtmCookieFromDisk();
 const port = Number(process.env.PORT ?? 3001);
 const hostname = process.env.HOST?.trim() || undefined;
 if (process.env.MUZE_NO_SERVE !== "1") {

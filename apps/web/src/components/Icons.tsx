@@ -272,3 +272,12 @@ export function RefreshIcon({ className = "w-3.5 h-3.5 shrink-0" }: IconProps) {
     </svg>
   );
 }
+
+export function UserIcon({ className = "w-4 h-4 shrink-0" }: IconProps) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="8" r="3.8" />
+      <path d="M5 20a7 7 0 0 1 14 0" />
+    </svg>
+  );
+}

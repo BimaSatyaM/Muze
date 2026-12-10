@@ -39,9 +39,34 @@ export function DesktopWindowControls() {
 
     syncMaximized();
     window.addEventListener("resize", syncMaximized);
+
+    const onTopAreaMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0 || (e.detail !== 1 && e.detail !== 2)) return;
+      if (e.clientY > 44 || e.clientX >= window.innerWidth - 132) return;
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+      const mainEl = target.closest("main");
+      if (mainEl && mainEl.scrollTop > 8) return;
+      if (
+        target.closest(
+          'button, a, input, select, textarea, label, summary, form, aside, h1, h2, p, [role="button"], [role="combobox"], [role="listbox"], [role="menuitem"], [role="tab"], [role="switch"], [data-tauri-drag-region], [data-no-drag]',
+        )
+      ) {
+        return;
+      }
+      e.preventDefault();
+      if (e.detail === 2) {
+        void invokeWindowCommand("internal_toggle_maximize").then(() => syncMaximized());
+      } else {
+        void invokeWindowCommand("start_dragging");
+      }
+    };
+
+    document.addEventListener("mousedown", onTopAreaMouseDown);
     return () => {
       cancelled = true;
       window.removeEventListener("resize", syncMaximized);
+      document.removeEventListener("mousedown", onTopAreaMouseDown);
     };
   }, [desktop]);
 
@@ -52,12 +77,7 @@ export function DesktopWindowControls() {
       <div
         data-tauri-drag-region
         aria-hidden="true"
-        className="fixed top-0 right-[132px] left-0 z-[55] h-4 select-none"
-      />
-      <div
-        data-tauri-drag-region
-        aria-hidden="true"
-        className="fixed top-4 right-[132px] left-0 z-20 h-7 select-none md:left-[244px]"
+        className="fixed top-0 right-[132px] left-0 z-[55] h-3.5 select-none"
       />
       <div
         role="group"

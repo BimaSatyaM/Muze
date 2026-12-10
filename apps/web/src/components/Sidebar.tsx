@@ -1,7 +1,8 @@
+import { useState } from "react";
 import { NavLink } from "react-router";
 import { handleCoverError } from "../lib/cover.ts";
 import { usePlayerStore } from "../store/player.ts";
-import { HeartIcon, HomeIcon, LibraryIcon, SearchIcon, SettingsIcon } from "./Icons.tsx";
+import { HeartIcon, HomeIcon, LibraryIcon, SearchIcon, SettingsIcon, UserIcon } from "./Icons.tsx";
 import { PlaylistCover } from "./PlaylistCover.tsx";
 
 const navItems = [
@@ -20,6 +21,10 @@ export function Sidebar() {
   const setFullscreenLyricsOpen = usePlayerStore((s) => s.setFullscreenLyricsOpen);
   const toggleFullscreenLyrics = usePlayerStore((s) => s.toggleFullscreenLyrics);
   const setNowPlayingOpen = usePlayerStore((s) => s.setNowPlayingOpen);
+  const ytMusicSignedIn = usePlayerStore((s) => s.ytMusicSignedIn);
+  const ytMusicAccount = usePlayerStore((s) => s.ytMusicAccount);
+  const setAccountModalOpen = usePlayerStore((s) => s.setAccountModalOpen);
+  const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
 
   const upcomingCount = queueIndex >= 0 ? Math.max(0, queue.length - queueIndex - 1) : queue.length;
   const nextUp = queueIndex >= 0 ? queue[queueIndex + 1] : queue[0];
@@ -35,7 +40,7 @@ export function Sidebar() {
 
   return (
     <aside
-      className={`muze-glass fixed top-4 left-4 bottom-[120px] z-50 hidden w-[220px] flex-col gap-6 overflow-hidden rounded-2xl px-5 py-6 md:flex ${
+      className={`muze-glass fixed top-4 left-4 bottom-[120px] z-50 hidden w-[220px] flex-col gap-5 overflow-hidden rounded-2xl px-5 py-5 md:flex ${
         fullscreenLyricsOpen ? "muze-glass-fullscreen" : ""
       }`}
     >
@@ -160,6 +165,50 @@ export function Sidebar() {
         ) : (
           <p className="text-xs text-[var(--text-secondary)]">Queue is empty</p>
         )}
+
+        <button
+          type="button"
+          onClick={() => setAccountModalOpen(true)}
+          className="group mt-1.5 -mx-2 flex items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-[var(--raise)]"
+        >
+          {ytMusicSignedIn ? (
+            ytMusicAccount?.avatarUrl && ytMusicAccount.avatarUrl !== failedAvatarUrl ? (
+              <img
+                src={ytMusicAccount.avatarUrl}
+                alt=""
+                width={30}
+                height={30}
+                referrerPolicy="no-referrer"
+                onError={() => setFailedAvatarUrl(ytMusicAccount.avatarUrl ?? null)}
+                className="muze-cover-edge h-[30px] w-[30px] shrink-0 rounded-full object-cover"
+              />
+            ) : (
+              <span
+                aria-hidden="true"
+                className="muze-groove flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full text-xs font-bold text-[var(--text-primary)]"
+              >
+                {(ytMusicAccount?.name?.[0] ?? "Y").toUpperCase()}
+              </span>
+            )
+          ) : (
+            <span
+              aria-hidden="true"
+              className="muze-groove flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors group-hover:text-[var(--primary)]"
+            >
+              <UserIcon className="h-3.5 w-3.5" />
+            </span>
+          )}
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[13px] font-semibold text-[var(--text-primary)] transition-colors group-hover:text-[var(--primary)]">
+              {ytMusicSignedIn ? ytMusicAccount?.name || "YouTube Music" : "Sign in"}
+            </div>
+            <div className="truncate text-[11.5px] text-[var(--text-secondary)]">
+              {ytMusicSignedIn
+                ? ytMusicAccount?.handle || "YouTube Music"
+                : "YouTube Music"}
+            </div>
+          </div>
+        </button>
       </div>
     </aside>
   );

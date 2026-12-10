@@ -6,9 +6,19 @@ import { NowPlayingPanel } from "./components/NowPlayingPanel.tsx";
 import { PlayerDock } from "./components/PlayerDock.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { PageRouteFallback } from "./components/Skeletons.tsx";
+import {
+  getYtMusicStatus,
+  subscribeYtMusicAuthChanged,
+  syncYtMusicAccountLibrary,
+} from "./lib/api.ts";
 import { HomePage } from "./pages/HomePage.tsx";
 import { usePlayerStore } from "./store/player.ts";
 
+const AccountModal = lazy(() =>
+  import("./components/AccountModal.tsx").then((m) => ({
+    default: m.AccountModal,
+  })),
+);
 const FullscreenLyricsOverlay = lazy(() =>
   import("./components/FullscreenLyricsOverlay.tsx").then((m) => ({
     default: m.FullscreenLyricsOverlay,
@@ -122,6 +132,9 @@ function Shell() {
   const setNowPlayingOpen = usePlayerStore((s) => s.setNowPlayingOpen);
   const fullscreenLyricsOpen = usePlayerStore((s) => s.fullscreenLyricsOpen);
   const immersiveFullscreenOpen = usePlayerStore((s) => s.immersiveFullscreenOpen);
+  const accountModalOpen = usePlayerStore((s) => s.accountModalOpen);
+  const ytMusicSignedIn = usePlayerStore((s) => s.ytMusicSignedIn);
+  const ytMusicAccount = usePlayerStore((s) => s.ytMusicAccount);
 
   const shellRef = useRef<HTMLDivElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
@@ -215,10 +228,53 @@ function Shell() {
   }, [palette, theme, reduceGlass]);
 
   useEffect(() => {
+    let cancelled = false;
+    let syncInFlight = false;
+
+    const refreshAuth = async (isLiveChange: boolean) => {
+      const prevState = usePlayerStore.getState();
+      const status = await getYtMusicStatus();
+      if (cancelled) return;
+      usePlayerStore.getState().setYtMusicAuth(status.signedIn, status.account ?? null);
+      if (status.signedIn !== prevState.ytMusicSignedIn) {
+        void queryClient.invalidateQueries({ queryKey: ["home-feed"] });
+      }
+      const needsInitialSync =
+        status.signedIn &&
+        !syncInFlight &&
+        ((isLiveChange && !prevState.ytMusicSignedIn) ||
+          usePlayerStore.getState().ytMusicLastSyncedAt === null);
+      if (needsInitialSync) {
+        syncInFlight = true;
+        try {
+          const sync = await syncYtMusicAccountLibrary();
+          if (!cancelled) {
+            usePlayerStore.getState().mergeYtMusicLibrary(sync);
+          }
+        } catch {
+          // Manual sync remains available in Settings
+        } finally {
+          syncInFlight = false;
+        }
+      }
+    };
+
+    void refreshAuth(false);
+    const unsubscribe = subscribeYtMusicAuthChanged(() => {
+      void refreshAuth(true);
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         const state = usePlayerStore.getState();
+        state.setAccountModalOpen(false);
         state.setImmersiveFullscreenOpen(false);
         state.setFullscreenLyricsOpen(false);
         navigate("/search");
@@ -227,6 +283,10 @@ function Shell() {
 
       if (e.key === "Escape") {
         const state = usePlayerStore.getState();
+        if (state.accountModalOpen) {
+          state.setAccountModalOpen(false);
+          return;
+        }
         if (state.immersiveFullscreenOpen) {
           state.setImmersiveFullscreenOpen(false);
           return;
@@ -306,6 +366,13 @@ function Shell() {
               <NavLink to="/settings" className={({ isActive }) => (isActive ? "text-[var(--primary)]" : "text-[var(--text-secondary)]")}>
                 Settings
               </NavLink>
+              <button
+                type="button"
+                onClick={() => usePlayerStore.getState().setAccountModalOpen(true)}
+                className="ml-auto text-[var(--text-secondary)] transition-colors hover:text-[var(--primary)]"
+              >
+                {ytMusicSignedIn ? ytMusicAccount?.name || "Account" : "Sign in"}
+              </button>
             </nav>
 
             <main
@@ -333,6 +400,11 @@ function Shell() {
           {fullscreenLyricsOpen && (
             <Suspense fallback={null}>
               <FullscreenLyricsOverlay />
+            </Suspense>
+          )}
+          {accountModalOpen && (
+            <Suspense fallback={null}>
+              <AccountModal />
             </Suspense>
           )}
           <PlayerDock />

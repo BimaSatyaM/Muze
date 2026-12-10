@@ -12,10 +12,10 @@ import {
 } from "../store/player.ts";
 
 const AUDIO_QUALITY_OPTIONS: Array<{ id: AudioQuality; label: string; desc: string }> = [
-  { id: "low", label: "Low", desc: "Lower bitrate to save data." },
+  { id: "low", label: "Low", desc: "Lower bitrate (~48 kbps Opus) to save data." },
   { id: "normal", label: "Normal", desc: "Standard quality (~96 kbps AAC). Default for guest playback." },
-  { id: "high", label: "High", desc: "Higher bitrate audio (requires YouTube Music sign-in)." },
-  { id: "hifi", label: "Hi-Fi", desc: "Best available quality (requires YouTube Music sign-in)." },
+  { id: "high", label: "High", desc: "High bitrate (~160 kbps Opus). Requires YouTube Music sign-in." },
+  { id: "hifi", label: "Hi-Fi", desc: "Best available bitrate (~256 kbps Opus/AAC). Requires YouTube Music sign-in." },
 ];
 
 const PALETTES: Array<{ id: PaletteFamily; label: string }> = [
@@ -48,6 +48,7 @@ export function SettingsPage() {
   const audioQuality = usePlayerStore((s) => s.audioQuality);
   const ytMusicSignedIn = usePlayerStore((s) => s.ytMusicSignedIn);
   const autoplay = usePlayerStore((s) => s.autoplay);
+  const discordRpcEnabled = usePlayerStore((s) => s.discordRpcEnabled);
   const likedTracks = usePlayerStore((s) => s.likedTracks);
   const playlists = usePlayerStore((s) => s.playlists);
   const recentlyPlayed = usePlayerStore((s) => s.recentlyPlayed);
@@ -58,12 +59,20 @@ export function SettingsPage() {
   const setReduceGlass = usePlayerStore((s) => s.setReduceGlass);
   const setFullscreenBgMode = usePlayerStore((s) => s.setFullscreenBgMode);
   const setAudioQuality = usePlayerStore((s) => s.setAudioQuality);
+  const setAccountModalOpen = usePlayerStore((s) => s.setAccountModalOpen);
   const setAutoplay = usePlayerStore((s) => s.setAutoplay);
+  const setDiscordRpcEnabled = usePlayerStore((s) => s.setDiscordRpcEnabled);
   const clearRecentlyPlayed = usePlayerStore((s) => s.clearRecentlyPlayed);
 
   const [qualityAuthNotice, setQualityAuthNotice] = useState<string | null>(null);
   const [openMenuPalette, setOpenMenuPalette] = useState<PaletteFamily | null>(null);
   const paletteGroupRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (ytMusicSignedIn) {
+      setQualityAuthNotice(null);
+    }
+  }, [ytMusicSignedIn]);
 
   useEffect(() => {
     if (!openMenuPalette) return;
@@ -304,14 +313,21 @@ export function SettingsPage() {
             <div className="text-[13px] text-[var(--text-secondary)]">
               {(AUDIO_QUALITY_OPTIONS.find((opt) => opt.id === audioQuality) ?? AUDIO_QUALITY_OPTIONS[1]!).desc}
             </div>
-            {qualityAuthNotice && (
-              <div role="status" className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+            {qualityAuthNotice && !ytMusicSignedIn && (
+              <div role="status" className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs">
                 <span className="font-medium text-[var(--primary)]">
-                  Sign in to your YouTube Music account first to use {qualityAuthNotice} quality.
+                  Sign in to YouTube Music to unlock {qualityAuthNotice} quality.
                 </span>
-                <span className="text-[var(--text-secondary)]">
-                  YouTube Music sign-in is coming in Phase 2.
-                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQualityAuthNotice(null);
+                    setAccountModalOpen(true);
+                  }}
+                  className="font-semibold text-[var(--text-primary)] hover:text-[var(--primary)]"
+                >
+                  Open sign-in
+                </button>
                 <button
                   type="button"
                   onClick={() => setQualityAuthNotice(null)}
@@ -379,6 +395,32 @@ export function SettingsPage() {
             <span
               className={`h-5 w-5 rounded-full bg-white shadow transition-transform ${
                 autoplay ? "translate-x-5" : "translate-x-0"
+              }`}
+            />
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <div className="text-sm font-semibold text-[var(--text-primary)]">
+              Discord Rich Presence
+            </div>
+            <div className="text-[13px] text-[var(--text-secondary)]">
+              Shows your current song, album cover, and live progress bar on your Discord profile.
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={discordRpcEnabled}
+            onClick={() => setDiscordRpcEnabled(!discordRpcEnabled)}
+            className={`relative flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${
+              discordRpcEnabled ? "bg-[var(--primary)]" : "muze-groove"
+            }`}
+          >
+            <span
+              className={`h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                discordRpcEnabled ? "translate-x-5" : "translate-x-0"
               }`}
             />
           </button>

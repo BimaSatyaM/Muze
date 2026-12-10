@@ -12,6 +12,9 @@ import {
   type Track,
   type TrackDetails,
   type TrackMusicVideo,
+  type YtMusicAccountProfile,
+  type YtMusicAuthStatus,
+  type YtMusicLibrarySync,
 } from "@muze/core";
 import {
   UnrestrictedHeaders,
@@ -29,10 +32,14 @@ import {
   getSearchSuggestions,
   getTrackDetails,
   getTrackRadio,
+  getYtMusicAccountProfile,
+  isYtMusicAuthenticated,
   resetInnertubeSession,
   resolveAudioStream,
   resolveVideoStream,
   searchCatalog,
+  setYtMusicCookie,
+  syncYtMusicLibrary,
   type StreamSource,
 } from "@muze/core/engine";
 
@@ -48,6 +55,7 @@ interface RustStreamResolveRequest {
 interface DesktopWindowGlobals {
   __MUZE_DESKTOP_PORT__?: number;
   __MUZE_RESOLVE_STREAM__?: (req: RustStreamResolveRequest) => void;
+  __MUZE_YTM_AUTH_CHANGED__?: () => void;
 }
 
 function getDesktopBaseUrl(): string {
@@ -335,9 +343,130 @@ const mvCache = createResourceCache<TrackMusicVideo | null>();
 const radioCache = createResourceCache<Track[]>();
 const detailsCache = createResourceCache<TrackDetails>();
 const lyricsCache = createResourceCache<LyricsData | null>();
+let cachedAccountProfile: YtMusicAccountProfile | null = null;
+const authChangeListeners = new Set<() => void>();
 
-// Warm InnerTube player decipher script in the background so first playback has zero cold delay
-void getInnertube().catch(() => {});
+async function syncDesktopCookieFromRust(): Promise<{
+  signedIn: boolean;
+  loginWindowOpen: boolean;
+}> {
+  try {
+    const res = await globalThis.fetch(`${getDesktopBaseUrl()}/__muze_ytm/status`, {
+      headers: { "X-Muze-Client": "1" },
+    });
+    if (!res.ok) {
+      return { signedIn: isYtMusicAuthenticated(), loginWindowOpen: false };
+    }
+    const data = (await res.json()) as {
+      signedIn?: boolean;
+      cookie?: string | null;
+      loginWindowOpen?: boolean;
+    };
+    const changed = setYtMusicCookie(data.cookie ?? null);
+    if (changed) {
+      localStreamCache.clear();
+      homeFeedCache.entries.clear();
+      cachedAccountProfile = null;
+    }
+    return {
+      signedIn: Boolean(data.signedIn && isYtMusicAuthenticated()),
+      loginWindowOpen: Boolean(data.loginWindowOpen),
+    };
+  } catch {
+    return { signedIn: isYtMusicAuthenticated(), loginWindowOpen: false };
+  }
+}
+
+(globalThis as typeof globalThis & DesktopWindowGlobals).__MUZE_YTM_AUTH_CHANGED__ = () => {
+  void syncDesktopCookieFromRust().finally(() => {
+    for (const listener of authChangeListeners) {
+      listener();
+    }
+  });
+};
+
+export function subscribeDesktopYtMusicAuthChanged(listener: () => void): () => void {
+  authChangeListeners.add(listener);
+  return () => {
+    authChangeListeners.delete(listener);
+  };
+}
+
+export async function desktopGetYtMusicStatus(): Promise<YtMusicAuthStatus> {
+  const { signedIn, loginWindowOpen } = await syncDesktopCookieFromRust();
+  if (!signedIn) {
+    cachedAccountProfile = null;
+    return { signedIn: false, loginWindowOpen, account: null };
+  }
+  if (!cachedAccountProfile) {
+    cachedAccountProfile = await getYtMusicAccountProfile();
+  }
+  return {
+    signedIn: true,
+    loginWindowOpen,
+    account: cachedAccountProfile,
+  };
+}
+
+export async function desktopOpenYtMusicLogin(): Promise<boolean> {
+  const res = await globalThis.fetch(`${getDesktopBaseUrl()}/__muze_ytm/login`, {
+    method: "POST",
+    headers: { "X-Muze-Client": "1" },
+  });
+  return res.ok;
+}
+
+export async function desktopSetYtMusicCookie(cookie: string): Promise<YtMusicAuthStatus> {
+  const res = await globalThis.fetch(`${getDesktopBaseUrl()}/__muze_ytm/cookie`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Muze-Client": "1",
+    },
+    body: JSON.stringify({ cookie }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error ?? "Invalid YouTube Music cookie");
+  }
+  const data = (await res.json()) as { cookie?: string };
+  setYtMusicCookie(data.cookie ?? cookie);
+  localStreamCache.clear();
+  homeFeedCache.entries.clear();
+  cachedAccountProfile = await getYtMusicAccountProfile();
+  return {
+    signedIn: true,
+    loginWindowOpen: false,
+    account: cachedAccountProfile,
+  };
+}
+
+export async function desktopLogoutYtMusic(): Promise<void> {
+  await globalThis
+    .fetch(`${getDesktopBaseUrl()}/__muze_ytm/logout`, {
+      method: "POST",
+      headers: { "X-Muze-Client": "1" },
+    })
+    .catch(() => {});
+  setYtMusicCookie(null);
+  localStreamCache.clear();
+  homeFeedCache.entries.clear();
+  cachedAccountProfile = null;
+}
+
+export async function desktopSyncYtMusicLibrary(): Promise<YtMusicLibrarySync> {
+  await syncDesktopCookieFromRust();
+  const synced = await syncYtMusicLibrary();
+  if (synced.account) {
+    cachedAccountProfile = synced.account;
+  }
+  return synced;
+}
+
+// Load persisted cookie (if any) and warm InnerTube player decipher script on boot
+void syncDesktopCookieFromRust()
+  .then(() => getInnertube())
+  .catch(() => {});
 
 export async function desktopGetBrowseCovers(): Promise<Record<string, string>> {
   try {

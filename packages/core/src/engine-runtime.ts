@@ -1,7 +1,10 @@
+import { normalizeYtMusicCookie } from "./types.ts";
+
 export type EngineFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 let customFetch: EngineFetch | null = null;
 let useServerHeaders = false;
+let engineCookie: string | undefined;
 
 export class UnrestrictedHeaders {
   private map = new Map<string, { name: string; value: string }>();
@@ -101,4 +104,15 @@ export function engineFetch(input: RequestInfo | URL, init?: RequestInit): Promi
 
 export function shouldUseServerHeaders(): boolean {
   return useServerHeaders;
+}
+
+export function setEngineCookie(cookie: string | null | undefined): boolean {
+  const next = normalizeYtMusicCookie(cookie) ?? undefined;
+  if (next === engineCookie) return false;
+  engineCookie = next;
+  return true;
+}
+
+export function getEngineCookie(): string | undefined {
+  return engineCookie;
 }

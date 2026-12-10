@@ -23,12 +23,17 @@ import {
   type TrackDetails,
   type TrackMusicVideo,
   type VideoCandidate,
+  type YtMusicAccountProfile,
+  type YtMusicLibrarySync,
+  type YtMusicSyncedPlaylist,
   interleaveRecommendations,
 } from "./types.ts";
 import {
   UnrestrictedHeaders,
   engineFetch,
   getCustomEngineFetch,
+  getEngineCookie,
+  setEngineCookie,
   shouldUseServerHeaders,
 } from "./engine-runtime.ts";
 
@@ -60,10 +65,23 @@ export function resetInnertubeSession(): void {
   ytCreatedAt = 0;
 }
 
+export function setYtMusicCookie(cookie: string | null | undefined): boolean {
+  const changed = setEngineCookie(cookie);
+  if (changed) {
+    resetInnertubeSession();
+  }
+  return changed;
+}
+
+export function isYtMusicAuthenticated(): boolean {
+  return Boolean(getEngineCookie());
+}
+
 export function getInnertube(): Promise<Innertube> {
   if (!ytPromise || Date.now() - ytCreatedAt > INNERTUBE_SESSION_TTL_MS) {
     ytCreatedAt = Date.now();
     const customFetch = getCustomEngineFetch();
+    const cookie = getEngineCookie();
     if (customFetch) {
       Platform.shim.fetch = customFetch;
     }
@@ -74,6 +92,7 @@ export function getInnertube(): Promise<Innertube> {
     ytPromise = Innertube.create({
       retrieve_player: true,
       generate_session_locally: true,
+      ...(cookie ? { cookie } : {}),
       ...(customFetch ? { fetch: customFetch } : {}),
     }).catch((err) => {
       ytPromise = null;
@@ -804,6 +823,35 @@ export async function resolveAudioStream(
 
   try {
     const info = await yt.getBasicInfo(videoId, { client: "YTMUSIC" });
+    if (Boolean(getEngineCookie()) && (quality === "high" || quality === "hifi")) {
+      const adaptiveAudio = (info.streaming_data?.adaptive_formats ?? []).filter(
+        (f) => f.has_audio && !f.has_video,
+      );
+      const pickedAdaptive = selectAudioFormatByQuality(
+        adaptiveAudio.map((f) => ({
+          format: f,
+          bitrate: f.average_bitrate ?? f.bitrate ?? 0,
+          mimeType: f.mime_type,
+        })),
+        quality,
+      )?.format;
+      if (pickedAdaptive) {
+        const adaptiveUrl = await pickedAdaptive.decipher(yt.session.player);
+        if (adaptiveUrl) {
+          return {
+            url: adaptiveUrl,
+            mimeType: pickedAdaptive.mime_type?.split(";")[0] ?? "audio/mp4",
+            contentLength: pickedAdaptive.content_length
+              ? Number(pickedAdaptive.content_length)
+              : undefined,
+            itag: pickedAdaptive.itag,
+            bitrate: pickedAdaptive.average_bitrate ?? pickedAdaptive.bitrate,
+            audioOnly: true,
+          };
+        }
+      }
+    }
+
     const progFormats = (info.streaming_data?.formats ?? []).filter((f) => f.has_audio);
     const prog =
       selectAudioFormatByQuality(
@@ -1230,13 +1278,20 @@ function extractPlaylistAuthorFromPage(
   return {};
 }
 
-export async function getRemotePlaylist(playlistId: string): Promise<RemotePlaylistDetail | null> {
+interface RawPlaylistPage {
+  header?: RawItem;
+  contents?: RawItem[];
+  page?: unknown;
+  has_continuation?: boolean;
+  getContinuation?: () => Promise<RawPlaylistPage>;
+}
+
+export async function getRemotePlaylist(
+  playlistId: string,
+  maxContinuations = 0,
+): Promise<RemotePlaylistDetail | null> {
   const yt = await getInnertube();
-  const pl = (await yt.music.getPlaylist(playlistId)) as {
-    header?: RawItem;
-    contents?: RawItem[];
-    page?: unknown;
-  };
+  let pl = (await yt.music.getPlaylist(playlistId)) as RawPlaylistPage;
   const header = pl.header;
   const title = textOf(header?.title) || "";
   const subtitle = textOf(header?.subtitle) || undefined;
@@ -1246,11 +1301,23 @@ export async function getRemotePlaylist(playlistId: string): Promise<RemotePlayl
 
   const tracks: Track[] = [];
   const seen = new Set<string>();
-  for (const item of pl.contents ?? []) {
-    const track = toTrack(item, { thumbnailUrl });
-    if (track && !seen.has(track.sourceId)) {
-      seen.add(track.sourceId);
-      tracks.push(track);
+  const appendItems = (items: RawItem[] | undefined) => {
+    for (const item of items ?? []) {
+      const track = toTrack(item, { thumbnailUrl });
+      if (track && !seen.has(track.sourceId)) {
+        seen.add(track.sourceId);
+        tracks.push(track);
+      }
+    }
+  };
+
+  appendItems(pl.contents);
+  for (let step = 0; step < maxContinuations && pl.has_continuation && pl.getContinuation; step++) {
+    try {
+      pl = await pl.getContinuation();
+      appendItems(pl.contents);
+    } catch {
+      break;
     }
   }
 
@@ -1465,4 +1532,188 @@ export async function getPersonalizedRecommendations(
     .filter((r): r is PromiseFulfilledResult<Track[]> => r.status === "fulfilled")
     .map((r) => r.value);
   return rankTasteRecommendations(lists, [...uniqueSeeds, ...excludeIds], limit);
+}
+
+interface RawAccountItem {
+  account_name?: { toString?: () => string };
+  channel_handle?: { toString?: () => string };
+  account_byline?: { toString?: () => string };
+  account_photo?: Array<{ url?: string; width?: number }>;
+  is_selected?: boolean;
+  is_disabled?: boolean;
+}
+
+export async function getYtMusicAccountProfile(): Promise<YtMusicAccountProfile | null> {
+  if (!isYtMusicAuthenticated()) return null;
+  const yt = await getInnertube();
+  if (!yt.session.logged_in) return null;
+
+  try {
+    const rawItems = (await yt.account.getInfo(true)) as unknown;
+    const list = Array.isArray(rawItems) ? (rawItems as RawAccountItem[]) : [];
+    const active = list.find((i) => i.is_selected && !i.is_disabled) ?? list[0];
+    const name = active?.account_name?.toString?.()?.trim();
+    if (name) {
+      const handle =
+        active?.channel_handle?.toString?.()?.trim() ||
+        active?.account_byline?.toString?.()?.trim() ||
+        undefined;
+      const photos = active?.account_photo ?? [];
+      const bestPhoto = photos[photos.length - 1]?.url ?? photos[0]?.url;
+      const avatarUrl = bestPhoto ? upgradeThumbnailUrl(bestPhoto) : undefined;
+      return {
+        name,
+        ...(handle ? { handle } : {}),
+        ...(avatarUrl ? { avatarUrl } : {}),
+      };
+    }
+  } catch {
+    // Fall back to single account endpoint
+  }
+
+  try {
+    const single = (await yt.account.getInfo(false)) as {
+      contents?: { contents?: RawAccountItem[] };
+    };
+    const item = single.contents?.contents?.[0];
+    const name = item?.account_name?.toString?.()?.trim();
+    if (!name) return null;
+    const handle = item?.channel_handle?.toString?.()?.trim() || undefined;
+    const photos = item?.account_photo ?? [];
+    const bestPhoto = photos[photos.length - 1]?.url ?? photos[0]?.url;
+    const avatarUrl = bestPhoto ? upgradeThumbnailUrl(bestPhoto) : undefined;
+    return {
+      name,
+      ...(handle ? { handle } : {}),
+      ...(avatarUrl ? { avatarUrl } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+interface RawLibraryPlaylistsBrowse {
+  contents?: {
+    singleColumnBrowseResultsRenderer?: {
+      tabs?: Array<{
+        tabRenderer?: {
+          content?: {
+            sectionListRenderer?: {
+              contents?: Array<{
+                gridRenderer?: {
+                  items?: Array<{
+                    musicTwoRowItemRenderer?: {
+                      title?: RawRunsField;
+                      navigationEndpoint?: {
+                        browseEndpoint?: { browseId?: string };
+                      };
+                      thumbnailRenderer?: RawThumbContainer;
+                    };
+                  }>;
+                };
+                musicCarouselShelfRenderer?: {
+                  contents?: Array<{
+                    musicTwoRowItemRenderer?: {
+                      title?: RawRunsField;
+                      navigationEndpoint?: {
+                        browseEndpoint?: { browseId?: string };
+                      };
+                      thumbnailRenderer?: RawThumbContainer;
+                    };
+                  }>;
+                };
+              }>;
+            };
+          };
+        };
+      }>;
+    };
+  };
+}
+
+const SKIP_AUTO_PLAYLIST_IDS = new Set(["LM", "VLLM", "SE", "VLSE", "RDPN", "VLRDPN"]);
+
+async function listSavedYtMusicPlaylists(): Promise<
+  Array<{ id: string; title: string; thumbnailUrl: string }>
+> {
+  const yt = await getInnertube();
+  const raw = await yt.actions.execute("/browse", {
+    browseId: "FEmusic_liked_playlists",
+    client: "YTMUSIC",
+  });
+  const data = raw.data as RawLibraryPlaylistsBrowse | undefined;
+  const sections =
+    data?.contents?.singleColumnBrowseResultsRenderer?.tabs?.[0]?.tabRenderer?.content
+      ?.sectionListRenderer?.contents ?? [];
+
+  const out: Array<{ id: string; title: string; thumbnailUrl: string }> = [];
+  const seen = new Set<string>();
+
+  for (const sec of sections) {
+    const entries = [
+      ...(sec.gridRenderer?.items ?? []),
+      ...(sec.musicCarouselShelfRenderer?.contents ?? []),
+    ];
+    for (const entry of entries) {
+      const r = entry.musicTwoRowItemRenderer;
+      if (!r) continue;
+      const browseId = r.navigationEndpoint?.browseEndpoint?.browseId?.trim();
+      const title = runsText(r.title);
+      if (!browseId || !title) continue;
+      if (SKIP_AUTO_PLAYLIST_IDS.has(browseId)) continue;
+      const normalizedId = browseId.startsWith("VL") ? browseId.slice(2) : browseId;
+      if (!normalizedId || SKIP_AUTO_PLAYLIST_IDS.has(normalizedId) || seen.has(normalizedId)) {
+        continue;
+      }
+      if (normalizedId.startsWith("FEmusic_")) continue;
+      seen.add(normalizedId);
+      out.push({
+        id: normalizedId,
+        title,
+        thumbnailUrl: pickBestThumb(r.thumbnailRenderer),
+      });
+    }
+  }
+
+  return out;
+}
+
+export async function syncYtMusicLibrary(): Promise<YtMusicLibrarySync> {
+  if (!isYtMusicAuthenticated()) {
+    throw new Error("Sign in to YouTube Music first");
+  }
+
+  const [accountRes, likedRes, playlistRefsRes] = await Promise.allSettled([
+    getYtMusicAccountProfile(),
+    getRemotePlaylist("LM", 2),
+    listSavedYtMusicPlaylists(),
+  ]);
+
+  const account = accountRes.status === "fulfilled" ? accountRes.value : null;
+  const likedTracks = likedRes.status === "fulfilled" ? (likedRes.value?.tracks ?? []) : [];
+  const refs = playlistRefsRes.status === "fulfilled" ? playlistRefsRes.value.slice(0, 12) : [];
+
+  const details = await Promise.allSettled(refs.map((ref) => getRemotePlaylist(ref.id, 1)));
+  const playlists: YtMusicSyncedPlaylist[] = [];
+
+  for (let i = 0; i < refs.length; i++) {
+    const ref = refs[i]!;
+    const det = details[i];
+    const resolved = det?.status === "fulfilled" ? det.value : null;
+    const tracks = resolved?.tracks ?? [];
+    if (tracks.length === 0 && !resolved) continue;
+    const coverUrl = resolved?.thumbnailUrl || ref.thumbnailUrl || tracks[0]?.thumbnailUrl;
+    playlists.push({
+      id: ref.id,
+      name: resolved?.title || ref.title,
+      ...(coverUrl ? { coverUrl } : {}),
+      tracks,
+    });
+  }
+
+  return {
+    account,
+    likedTracks,
+    playlists,
+  };
 }

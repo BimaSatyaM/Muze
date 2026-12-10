@@ -12,6 +12,8 @@ import type {
   Track,
   TrackDetails,
   TrackMusicVideo,
+  YtMusicAuthStatus,
+  YtMusicLibrarySync,
 } from "@muze/core";
 import { usePlayerStore } from "../store/player.ts";
 
@@ -408,4 +410,98 @@ export async function getLyrics(
   if (!res.ok) return null;
   const data = (await res.json()) as { lyrics: LyricsData | null };
   return data.lyrics;
+}
+
+export async function getYtMusicStatus(): Promise<YtMusicAuthStatus> {
+  if (isDesktopInProcess()) {
+    const desktop = await loadDesktopApi();
+    return desktop.desktopGetYtMusicStatus();
+  }
+  try {
+    const res = await fetch(apiUrl("/api/ytm/status"));
+    if (!res.ok) return { signedIn: false, account: null };
+    return (await res.json()) as YtMusicAuthStatus;
+  } catch {
+    return { signedIn: false, account: null };
+  }
+}
+
+export async function openYtMusicLoginWindow(): Promise<boolean> {
+  if (!isDesktopInProcess()) return false;
+  const desktop = await loadDesktopApi();
+  return desktop.desktopOpenYtMusicLogin();
+}
+
+export async function setYtMusicCookieAuth(cookie: string): Promise<YtMusicAuthStatus> {
+  if (isDesktopInProcess()) {
+    const desktop = await loadDesktopApi();
+    return desktop.desktopSetYtMusicCookie(cookie);
+  }
+  const res = await fetch(apiUrl("/api/ytm/cookie"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ cookie }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error ?? `Failed to sign in (${res.status})`);
+  }
+  return (await res.json()) as YtMusicAuthStatus;
+}
+
+export async function logoutYtMusic(): Promise<void> {
+  preparedAt.clear();
+  if (isDesktopInProcess()) {
+    const desktop = await loadDesktopApi();
+    await desktop.desktopLogoutYtMusic();
+    return;
+  }
+  await fetch(apiUrl("/api/ytm/logout"), { method: "POST" }).catch(() => {});
+}
+
+export async function syncYtMusicAccountLibrary(): Promise<YtMusicLibrarySync> {
+  if (isDesktopInProcess()) {
+    const desktop = await loadDesktopApi();
+    return desktop.desktopSyncYtMusicLibrary();
+  }
+  const res = await fetch(apiUrl("/api/ytm/sync"), { method: "POST" });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error ?? `Library sync failed (${res.status})`);
+  }
+  return (await res.json()) as YtMusicLibrarySync;
+}
+
+export interface DiscordPresenceUpdate {
+  active: boolean;
+  title?: string;
+  artist?: string;
+  album?: string;
+  thumbnailUrl?: string;
+  sourceId?: string;
+  startTimestamp?: number;
+  endTimestamp?: number;
+}
+
+export function syncDiscordPresence(payload: DiscordPresenceUpdate): void {
+  const endpoint = isDesktopInProcess() ? "/__muze_discord/presence" : "/api/discord/presence";
+  void fetch(apiUrl(endpoint), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  }).catch(() => {});
+}
+
+export function subscribeYtMusicAuthChanged(listener: () => void): () => void {
+  if (!isDesktopInProcess()) return () => {};
+  let unsubscribe: (() => void) | null = null;
+  let disposed = false;
+  void loadDesktopApi().then((desktop) => {
+    if (disposed) return;
+    unsubscribe = desktop.subscribeDesktopYtMusicAuthChanged(listener);
+  });
+  return () => {
+    disposed = true;
+    unsubscribe?.();
+  };
 }

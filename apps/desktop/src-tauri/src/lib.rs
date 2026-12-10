@@ -1,7 +1,10 @@
 use std::collections::HashMap;
+use std::fs;
+use std::io::{Read, Write};
 use std::net::TcpListener as StdTcpListener;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
@@ -24,6 +27,9 @@ const STREAM_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
 const STREAM_TTL: Duration = Duration::from_secs(10 * 60);
 const STREAM_CACHE_MAX: usize = 50;
 const HEAD_CACHE_MAX: usize = 12;
+const DISCORD_CLIENT_ID: &str = "1580609963846410381";
+const DISCORD_MUZE_LOGO_URL: &str =
+    "https://raw.githubusercontent.com/BimaSatyaM/Muze/main/docs/design/muze-logo.png";
 
 struct AppLifecycleState {
     quitting: AtomicBool,
@@ -58,6 +64,444 @@ struct GatewayState {
     pending: Mutex<HashMap<String, oneshot::Sender<Result<StreamEntry, String>>>>,
     next_req_id: AtomicU64,
     app_handle: Mutex<Option<AppHandle>>,
+    ytm_cookie: Mutex<Option<String>>,
+    ytm_watcher_active: AtomicBool,
+    discord: Arc<DiscordPresenceQueue>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiscordPresencePayload {
+    active: bool,
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
+    thumbnail_url: Option<String>,
+    source_id: Option<String>,
+    start_timestamp: Option<u64>,
+    end_timestamp: Option<u64>,
+}
+
+struct DiscordPresenceQueue {
+    inner: Mutex<(u64, Option<DiscordPresencePayload>)>,
+    cvar: Condvar,
+}
+
+impl DiscordPresenceQueue {
+    fn new() -> Arc<Self> {
+        let queue = Arc::new(Self {
+            inner: Mutex::new((0, None)),
+            cvar: Condvar::new(),
+        });
+        spawn_discord_worker(queue.clone());
+        queue
+    }
+
+    fn update(&self, payload: DiscordPresencePayload) {
+        let mut guard = self.inner.lock().unwrap();
+        if guard.1.as_ref() == Some(&payload) {
+            return;
+        }
+        guard.0 = guard.0.wrapping_add(1);
+        guard.1 = Some(payload);
+        self.cvar.notify_one();
+    }
+}
+
+fn clamp_discord_str(raw: &str, fallback: &str) -> String {
+    let base = raw.trim();
+    let s = if base.is_empty() { fallback } else { base };
+    let count = s.chars().count();
+    if count < 2 {
+        format!("{s} ")
+    } else if count > 120 {
+        let prefix: String = s.chars().take(117).collect();
+        format!("{prefix}...")
+    } else {
+        s.to_string()
+    }
+}
+
+fn write_discord_frame<W: Write>(
+    pipe: &mut W,
+    opcode: u32,
+    payload: &serde_json::Value,
+) -> std::io::Result<()> {
+    let body = serde_json::to_vec(payload)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    // Pack header + payload into one write so Windows message-mode pipes receive an atomic frame
+    let mut frame = Vec::with_capacity(8 + body.len());
+    frame.extend_from_slice(&opcode.to_le_bytes());
+    frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&body);
+    pipe.write_all(&frame)?;
+    pipe.flush()
+}
+
+fn read_discord_frame<R: Read>(pipe: &mut R) -> std::io::Result<(u32, Vec<u8>)> {
+    let mut hdr = [0u8; 8];
+    pipe.read_exact(&mut hdr)?;
+    let op = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+    let len = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize;
+    if len > 262_144 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Discord IPC frame exceeded limit",
+        ));
+    }
+    let mut body = vec![0u8; len];
+    if len > 0 {
+        pipe.read_exact(&mut body)?;
+    }
+    Ok((op, body))
+}
+
+#[cfg(windows)]
+type DiscordPipe = fs::File;
+
+#[cfg(windows)]
+fn connect_discord_pipe() -> Option<DiscordPipe> {
+    let handshake = serde_json::json!({
+        "v": 1,
+        "client_id": DISCORD_CLIENT_ID,
+    });
+    for i in 0..10 {
+        let path = format!(r"\\.\pipe\discord-ipc-{i}");
+        let Ok(mut pipe) = fs::OpenOptions::new().read(true).write(true).open(&path) else {
+            continue;
+        };
+        if write_discord_frame(&mut pipe, 0, &handshake).is_err() {
+            continue;
+        }
+        if let Ok((op, _)) = read_discord_frame(&mut pipe) {
+            if op == 1 {
+                return Some(pipe);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+type DiscordPipe = std::os::unix::net::UnixStream;
+
+#[cfg(not(windows))]
+fn connect_discord_pipe() -> Option<DiscordPipe> {
+    let handshake = serde_json::json!({
+        "v": 1,
+        "client_id": DISCORD_CLIENT_ID,
+    });
+    let dirs = [
+        std::env::var("XDG_RUNTIME_DIR").ok(),
+        std::env::var("TMPDIR").ok(),
+        Some("/tmp".to_string()),
+    ];
+    for dir in dirs.into_iter().flatten() {
+        for i in 0..10 {
+            let path = PathBuf::from(&dir).join(format!("discord-ipc-{i}"));
+            let Ok(mut pipe) = std::os::unix::net::UnixStream::connect(&path) else {
+                continue;
+            };
+            let _ = pipe.set_read_timeout(Some(Duration::from_secs(3)));
+            let _ = pipe.set_write_timeout(Some(Duration::from_secs(3)));
+            if write_discord_frame(&mut pipe, 0, &handshake).is_err() {
+                continue;
+            }
+            if let Ok((op, _)) = read_discord_frame(&mut pipe) {
+                if op == 1 {
+                    return Some(pipe);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn build_discord_activity_cmd(payload: &DiscordPresencePayload, nonce: u64) -> serde_json::Value {
+    let pid = std::process::id();
+    if !payload.active {
+        return serde_json::json!({
+            "cmd": "SET_ACTIVITY",
+            "args": {
+                "pid": pid,
+                "activity": serde_json::Value::Null,
+            },
+            "nonce": format!("muze-{nonce}"),
+        });
+    }
+
+    let details = clamp_discord_str(
+        payload.title.as_deref().unwrap_or(""),
+        "Listening on Muze",
+    );
+    let state = clamp_discord_str(
+        payload.artist.as_deref().unwrap_or(""),
+        "Unknown artist",
+    );
+    let large_text = clamp_discord_str(
+        payload
+            .album
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Muze"),
+        "Muze",
+    );
+
+    let clean_sid = payload
+        .source_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 24 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+
+    let large_image = payload
+        .thumbnail_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| u.starts_with("https://") && u.len() <= 256)
+        .map(str::to_string)
+        .or_else(|| clean_sid.map(|sid| format!("https://i.ytimg.com/vi/{sid}/hqdefault.jpg")));
+
+    let mut activity = serde_json::Map::new();
+    activity.insert("type".to_string(), serde_json::json!(2));
+    activity.insert("status_display_type".to_string(), serde_json::json!(1));
+    activity.insert("details".to_string(), serde_json::json!(details));
+    activity.insert("state".to_string(), serde_json::json!(state));
+
+    if let (Some(start), Some(end)) = (payload.start_timestamp, payload.end_timestamp) {
+        if end > start {
+            activity.insert(
+                "timestamps".to_string(),
+                serde_json::json!({ "start": start, "end": end }),
+            );
+        }
+    }
+
+    let mut assets = serde_json::Map::new();
+    assets.insert("large_text".to_string(), serde_json::json!(large_text));
+    if let Some(img) = large_image {
+        assets.insert("large_image".to_string(), serde_json::json!(img));
+        assets.insert(
+            "small_image".to_string(),
+            serde_json::json!(DISCORD_MUZE_LOGO_URL),
+        );
+        assets.insert("small_text".to_string(), serde_json::json!("Muze"));
+    } else {
+        assets.insert(
+            "large_image".to_string(),
+            serde_json::json!(DISCORD_MUZE_LOGO_URL),
+        );
+    }
+    activity.insert("assets".to_string(), serde_json::Value::Object(assets));
+
+    if let Some(sid) = clean_sid {
+        activity.insert(
+            "buttons".to_string(),
+            serde_json::json!([
+                {
+                    "label": "Listen on YouTube Music",
+                    "url": format!("https://music.youtube.com/watch?v={sid}"),
+                }
+            ]),
+        );
+    }
+
+    serde_json::json!({
+        "cmd": "SET_ACTIVITY",
+        "args": {
+            "pid": pid,
+            "activity": serde_json::Value::Object(activity),
+        },
+        "nonce": format!("muze-{nonce}"),
+    })
+}
+
+fn send_discord_cmd(pipe: &mut DiscordPipe, cmd: &serde_json::Value) -> bool {
+    if write_discord_frame(pipe, 1, cmd).is_err() {
+        return false;
+    }
+    matches!(read_discord_frame(pipe), Ok((1, _)))
+}
+
+fn spawn_discord_worker(queue: Arc<DiscordPresenceQueue>) {
+    let _ = std::thread::Builder::new()
+        .name("muze-discord-ipc".to_string())
+        .spawn(move || {
+            let mut pipe: Option<DiscordPipe> = None;
+            let mut seen_seq: u64 = 0;
+            let mut nonce: u64 = 0;
+            let mut last_send = Instant::now()
+                .checked_sub(Duration::from_secs(5))
+                .unwrap_or_else(Instant::now);
+
+            loop {
+                let current_payload = {
+                    let mut guard = queue.inner.lock().unwrap();
+                    while guard.0 == seen_seq {
+                        let wants_reconnect =
+                            pipe.is_none() && guard.1.as_ref().is_some_and(|p| p.active);
+                        if wants_reconnect {
+                            let (next_guard, timeout) = queue
+                                .cvar
+                                .wait_timeout(guard, Duration::from_secs(15))
+                                .unwrap();
+                            guard = next_guard;
+                            if timeout.timed_out() {
+                                break;
+                            }
+                        } else {
+                            guard = queue.cvar.wait(guard).unwrap();
+                        }
+                    }
+                    seen_seq = guard.0;
+                    guard.1.clone()
+                };
+
+                let Some(mut payload) = current_payload else {
+                    continue;
+                };
+
+                if !payload.active && pipe.is_none() {
+                    continue;
+                }
+
+                let elapsed = last_send.elapsed();
+                if elapsed < Duration::from_millis(850) {
+                    std::thread::sleep(Duration::from_millis(850) - elapsed);
+                    let guard = queue.inner.lock().unwrap();
+                    if guard.0 != seen_seq {
+                        seen_seq = guard.0;
+                        if let Some(latest) = guard.1.clone() {
+                            payload = latest;
+                        }
+                    }
+                }
+
+                nonce = nonce.wrapping_add(1);
+                let cmd = build_discord_activity_cmd(&payload, nonce);
+
+                let mut sent = false;
+                if let Some(ref mut active_pipe) = pipe {
+                    if send_discord_cmd(active_pipe, &cmd) {
+                        sent = true;
+                    } else {
+                        pipe = None;
+                    }
+                }
+
+                if !sent && payload.active {
+                    if let Some(mut fresh_pipe) = connect_discord_pipe() {
+                        if send_discord_cmd(&mut fresh_pipe, &cmd) {
+                            pipe = Some(fresh_pipe);
+                        }
+                    }
+                }
+
+                last_send = Instant::now();
+            }
+        });
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredYtmAuth {
+    cookie: String,
+}
+
+fn ytm_auth_file_path() -> Option<PathBuf> {
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        if !local_app_data.trim().is_empty() {
+            return Some(PathBuf::from(local_app_data).join("Muze").join("ytm-auth.json"));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            return Some(PathBuf::from(home).join(".config").join("muze").join("ytm-auth.json"));
+        }
+    }
+    None
+}
+
+fn normalize_ytm_cookie_str(raw: &str) -> Option<String> {
+    let stripped = raw.trim();
+    let stripped = stripped
+        .strip_prefix("Cookie:")
+        .or_else(|| stripped.strip_prefix("cookie:"))
+        .unwrap_or(stripped)
+        .trim();
+    if stripped.is_empty() {
+        return None;
+    }
+
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for part in stripped.split([';', '\r', '\n']) {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((name, val)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let n = name.trim();
+        let v = val.trim();
+        if n.is_empty() || v.is_empty() {
+            continue;
+        }
+        if let Some(existing) = pairs.iter_mut().find(|(k, _)| k == n) {
+            existing.1 = v.to_string();
+        } else {
+            pairs.push((n.to_string(), v.to_string()));
+        }
+    }
+
+    let find_val = |target: &str, items: &[(String, String)]| -> Option<String> {
+        items.iter().find(|(k, _)| k == target).map(|(_, v)| v.clone())
+    };
+
+    let sapisid = find_val("SAPISID", &pairs)
+        .or_else(|| find_val("__Secure-3PAPISID", &pairs))
+        .or_else(|| find_val("__Secure-1PAPISID", &pairs))?;
+    let _sid = find_val("SID", &pairs)
+        .or_else(|| find_val("__Secure-3PSID", &pairs))
+        .or_else(|| find_val("__Secure-1PSID", &pairs))?;
+
+    if find_val("SAPISID", &pairs).is_none() {
+        pairs.push(("SAPISID".to_string(), sapisid));
+    }
+
+    Some(
+        pairs
+            .into_iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("; "),
+    )
+}
+
+fn load_saved_ytm_cookie() -> Option<String> {
+    let path = ytm_auth_file_path()?;
+    let content = fs::read_to_string(path).ok()?;
+    let parsed = serde_json::from_str::<StoredYtmAuth>(&content).ok()?;
+    normalize_ytm_cookie_str(&parsed.cookie)
+}
+
+fn persist_ytm_cookie(cookie: Option<&str>) {
+    let Some(path) = ytm_auth_file_path() else {
+        return;
+    };
+    match cookie {
+        Some(c) if !c.is_empty() => {
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Ok(json) = serde_json::to_string(&StoredYtmAuth {
+                cookie: c.to_string(),
+            }) {
+                let _ = fs::write(path, json);
+            }
+        }
+        _ => {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 impl GatewayState {
@@ -84,6 +528,9 @@ impl GatewayState {
             pending: Mutex::new(HashMap::new()),
             next_req_id: AtomicU64::new(1),
             app_handle: Mutex::new(None),
+            ytm_cookie: Mutex::new(load_saved_ytm_cookie()),
+            ytm_watcher_active: AtomicBool::new(false),
+            discord: DiscordPresenceQueue::new(),
         }
     }
 }
@@ -274,6 +721,8 @@ async fn warm_head_chunk(state: Arc<GatewayState>, key: String, entry: StreamEnt
         .get(&entry.url)
         .header(reqwest::header::RANGE, range_val)
         .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .header(reqwest::header::ORIGIN, "https://music.youtube.com")
+        .header(reqwest::header::REFERER, "https://music.youtube.com/")
         .send()
         .await
     else {
@@ -623,7 +1072,9 @@ async fn stream_track_handler(
         async move {
             let mut req = client
                 .get(url)
-                .header(reqwest::header::ACCEPT_ENCODING, "identity");
+                .header(reqwest::header::ACCEPT_ENCODING, "identity")
+                .header(reqwest::header::ORIGIN, "https://music.youtube.com")
+                .header(reqwest::header::REFERER, "https://music.youtube.com/");
             if let Some(r) = range_hdr {
                 req = req.header(reqwest::header::RANGE, r);
             }
@@ -723,6 +1174,237 @@ async fn stream_track_handler(
     resp
 }
 
+fn is_trusted_muze_origin(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get(axum::http::header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    matches!(
+        origin,
+        "http://tauri.localhost"
+            | "https://tauri.localhost"
+            | "tauri://localhost"
+            | "http://localhost:5173"
+            | "http://127.0.0.1:5173"
+    )
+}
+
+fn notify_main_ytm_auth_changed(state: &GatewayState) {
+    if let Some(app) = state.app_handle.lock().unwrap().as_ref() {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.eval("window.__MUZE_YTM_AUTH_CHANGED__?.();");
+        }
+    }
+}
+
+fn apply_new_ytm_cookie(state: &GatewayState, cookie: Option<String>) {
+    *state.ytm_cookie.lock().unwrap() = cookie.clone();
+    persist_ytm_cookie(cookie.as_deref());
+    state.streams.lock().unwrap().clear();
+    state.heads.lock().unwrap().clear();
+    notify_main_ytm_auth_changed(state);
+}
+
+async fn ytm_status_handler(
+    State(state): State<Arc<GatewayState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_trusted_muze_origin(&headers) {
+        return json_error(StatusCode::FORBIDDEN, "Untrusted origin");
+    }
+    let cookie = state.ytm_cookie.lock().unwrap().clone();
+    let login_open = state
+        .app_handle
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|app| app.get_webview_window("ytm-login"))
+        .is_some();
+
+    Json(serde_json::json!({
+        "signedIn": cookie.is_some(),
+        "cookie": cookie,
+        "loginWindowOpen": login_open,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct SetCookiePayload {
+    cookie: Option<String>,
+}
+
+async fn ytm_set_cookie_handler(
+    State(state): State<Arc<GatewayState>>,
+    headers: HeaderMap,
+    Json(payload): Json<SetCookiePayload>,
+) -> Response {
+    if !is_trusted_muze_origin(&headers) {
+        return json_error(StatusCode::FORBIDDEN, "Untrusted origin");
+    }
+    let Some(raw) = payload.cookie else {
+        return json_error(StatusCode::BAD_REQUEST, "Missing cookie");
+    };
+    let Some(normalized) = normalize_ytm_cookie_str(&raw) else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Invalid YouTube Music cookie (missing SAPISID or SID)",
+        );
+    };
+    apply_new_ytm_cookie(&state, Some(normalized.clone()));
+    Json(serde_json::json!({ "ok": true, "signedIn": true, "cookie": normalized })).into_response()
+}
+
+async fn ytm_login_handler(
+    State(state): State<Arc<GatewayState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_trusted_muze_origin(&headers) {
+        return json_error(StatusCode::FORBIDDEN, "Untrusted origin");
+    }
+
+    let Some(app) = state.app_handle.lock().unwrap().clone() else {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "Desktop shell not ready");
+    };
+
+    if let Some(existing) = app.get_webview_window("ytm-login") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Json(serde_json::json!({ "ok": true, "loginWindowOpen": true })).into_response();
+    }
+
+    let state_clone = state.clone();
+    let _ = std::thread::Builder::new()
+        .name("muze-ytm-login".to_string())
+        .spawn(move || {
+            let login_url: tauri::Url = "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F"
+                .parse()
+                .expect("valid google login url");
+
+            let builder = WebviewWindowBuilder::new(
+                &app,
+                "ytm-login",
+                WebviewUrl::External(login_url),
+            )
+            .title("Sign in to YouTube Music")
+            .inner_size(520.0, 700.0)
+            .min_inner_size(420.0, 560.0)
+            .decorations(true)
+            .center()
+            .focused(true);
+
+            let Ok(login_win) = builder.build() else {
+                return;
+            };
+            if let Some(icon) = app.default_window_icon().cloned() {
+                let _ = login_win.set_icon(icon);
+            }
+
+            if state_clone
+                .ytm_watcher_active
+                .swap(true, Ordering::SeqCst)
+            {
+                return;
+            }
+
+            let ytm_url: tauri::Url = "https://music.youtube.com".parse().expect("ytm url");
+            let yt_url: tauri::Url = "https://www.youtube.com".parse().expect("yt url");
+
+            loop {
+                std::thread::sleep(Duration::from_millis(650));
+
+                let Some(win) = app.get_webview_window("ytm-login") else {
+                    break;
+                };
+                let Ok(cur_url) = win.url() else {
+                    break;
+                };
+                if cur_url.host_str() != Some("music.youtube.com") {
+                    continue;
+                }
+
+                let mut raw_pairs: Vec<String> = Vec::new();
+                if let Ok(cookies) = win.cookies_for_url(ytm_url.clone()) {
+                    for c in cookies {
+                        raw_pairs.push(format!("{}={}", c.name(), c.value()));
+                    }
+                }
+                if let Ok(cookies) = win.cookies_for_url(yt_url.clone()) {
+                    for c in cookies {
+                        raw_pairs.push(format!("{}={}", c.name(), c.value()));
+                    }
+                }
+
+                if let Some(normalized) = normalize_ytm_cookie_str(&raw_pairs.join("; ")) {
+                    apply_new_ytm_cookie(&state_clone, Some(normalized));
+                    let _ = login_win.close();
+                    show_main_window(&app);
+                    break;
+                }
+            }
+
+            state_clone
+                .ytm_watcher_active
+                .store(false, Ordering::SeqCst);
+            notify_main_ytm_auth_changed(&state_clone);
+        });
+
+    Json(serde_json::json!({ "ok": true, "loginWindowOpen": true })).into_response()
+}
+
+async fn ytm_logout_handler(
+    State(state): State<Arc<GatewayState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_trusted_muze_origin(&headers) {
+        return json_error(StatusCode::FORBIDDEN, "Untrusted origin");
+    }
+
+    apply_new_ytm_cookie(&state, None);
+
+    if let Some(app) = state.app_handle.lock().unwrap().clone() {
+        if let Some(login_win) = app.get_webview_window("ytm-login") {
+            let _ = login_win.close();
+        }
+        let _ = std::thread::Builder::new()
+            .name("muze-ytm-cookie-clear".to_string())
+            .spawn(move || {
+                let Some(main_win) = app.get_webview_window("main") else {
+                    return;
+                };
+                let targets = [
+                    "https://music.youtube.com",
+                    "https://www.youtube.com",
+                    "https://youtube.com",
+                    "https://accounts.google.com",
+                ];
+                for raw in targets {
+                    if let Ok(url) = raw.parse::<tauri::Url>() {
+                        if let Ok(cookies) = main_win.cookies_for_url(url) {
+                            for cookie in cookies {
+                                let _ = main_win.delete_cookie(cookie);
+                            }
+                        }
+                    }
+                }
+            });
+    }
+
+    Json(serde_json::json!({ "ok": true, "signedIn": false })).into_response()
+}
+
+async fn discord_presence_handler(
+    State(state): State<Arc<GatewayState>>,
+    headers: HeaderMap,
+    Json(payload): Json<DiscordPresencePayload>,
+) -> Response {
+    if !is_trusted_muze_origin(&headers) {
+        return json_error(StatusCode::FORBIDDEN, "Untrusted request origin");
+    }
+    state.discord.update(payload);
+    Json(serde_json::json!({ "ok": true })).into_response()
+}
+
 fn spawn_gateway_server(std_listener: StdTcpListener, state: Arc<GatewayState>) {
     std::thread::Builder::new()
         .name("muze-gateway".to_string())
@@ -743,6 +1425,26 @@ fn spawn_gateway_server(std_listener: StdTcpListener, state: Arc<GatewayState>) 
                     .route(
                         "/__muze_stream/register",
                         post(register_stream_handler).options(options_ok),
+                    )
+                    .route(
+                        "/__muze_ytm/status",
+                        get(ytm_status_handler).options(options_ok),
+                    )
+                    .route(
+                        "/__muze_ytm/login",
+                        post(ytm_login_handler).options(options_ok),
+                    )
+                    .route(
+                        "/__muze_ytm/cookie",
+                        post(ytm_set_cookie_handler).options(options_ok),
+                    )
+                    .route(
+                        "/__muze_ytm/logout",
+                        post(ytm_logout_handler).options(options_ok),
+                    )
+                    .route(
+                        "/__muze_discord/presence",
+                        post(discord_presence_handler).options(options_ok),
                     )
                     .route(
                         "/api/tracks/{id}/stream",

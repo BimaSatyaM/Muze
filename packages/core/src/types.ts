@@ -710,3 +710,68 @@ export function parseProfileSubtitle(raw?: string): { handle?: string; subtitle?
     subtitle,
   };
 }
+
+export interface YtMusicAccountProfile {
+  name: string;
+  handle?: string;
+  avatarUrl?: string;
+}
+
+export interface YtMusicSyncedPlaylist {
+  id: string;
+  name: string;
+  coverUrl?: string;
+  tracks: Track[];
+}
+
+export interface YtMusicAuthStatus {
+  signedIn: boolean;
+  loginWindowOpen?: boolean;
+  account?: YtMusicAccountProfile | null;
+}
+
+export interface YtMusicLibrarySync {
+  account: YtMusicAccountProfile | null;
+  likedTracks: Track[];
+  playlists: YtMusicSyncedPlaylist[];
+}
+
+export function normalizeYtMusicCookie(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .replace(/^\s*cookie\s*:\s*/i, "")
+    .replace(/[\r\n]+/g, "; ")
+    .trim();
+  if (!cleaned) return null;
+
+  const map = new Map<string, string>();
+  for (const part of cleaned.split(";")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) continue;
+    const name = trimmed.slice(0, eq).trim();
+    const val = trimmed.slice(eq + 1).trim();
+    if (!name || !val) continue;
+    map.set(name, val);
+  }
+
+  const sapisid =
+    map.get("SAPISID") ?? map.get("__Secure-3PAPISID") ?? map.get("__Secure-1PAPISID");
+  const sid = map.get("SID") ?? map.get("__Secure-3PSID") ?? map.get("__Secure-1PSID");
+  if (!sapisid || !sid) return null;
+
+  if (!map.has("SAPISID")) {
+    map.set("SAPISID", sapisid);
+  }
+
+  const pairs: string[] = [];
+  for (const [k, v] of map.entries()) {
+    pairs.push(`${k}=${v}`);
+  }
+  return pairs.join("; ");
+}
+
+export function hasYtMusicAuthCookie(raw: string | null | undefined): boolean {
+  return normalizeYtMusicCookie(raw) !== null;
+}

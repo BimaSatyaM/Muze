@@ -497,3 +497,17 @@ test("UnrestrictedHeaders preserves browser-forbidden headers case-insensitively
   assert.equal(cloned.get("cookie"), null);
   assert.equal(cloned.get("origin"), "https://music.youtube.com");
 });
+
+test("normalizeYtMusicCookie validates SAPISID + SID and aliases __Secure-3PAPISID", async () => {
+  const { normalizeYtMusicCookie, hasYtMusicAuthCookie } = await import("./types.ts");
+  assert.equal(normalizeYtMusicCookie(""), null);
+  assert.equal(normalizeYtMusicCookie("VISITOR_INFO1_LIVE=xyz; PREF=hl=en"), null);
+  assert.equal(hasYtMusicAuthCookie("VISITOR_INFO1_LIVE=xyz"), false);
+
+  const normalized = normalizeYtMusicCookie(
+    "Cookie: __Secure-3PAPISID=abc123/def; __Secure-3PSID=sid999; PREF=f6=400",
+  );
+  assert.ok(normalized?.includes("SAPISID=abc123/def"));
+  assert.ok(normalized?.includes("__Secure-3PSID=sid999"));
+  assert.equal(hasYtMusicAuthCookie(normalized), true);
+});

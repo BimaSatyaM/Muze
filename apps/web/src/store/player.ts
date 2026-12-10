@@ -14,6 +14,8 @@ import {
   type Playlist,
   type SeasonalTheme,
   type Track,
+  type YtMusicAccountProfile,
+  type YtMusicLibrarySync,
 } from "@muze/core";
 
 export { resolveActiveSeason, type ActiveSeason, type AudioQuality, type SeasonalTheme };
@@ -76,6 +78,7 @@ interface PlayerState {
   nowPlayingOpen: boolean;
   fullscreenLyricsOpen: boolean;
   immersiveFullscreenOpen: boolean;
+  accountModalOpen: boolean;
 
   likedTracks: Track[];
   recentlyPlayed: Track[];
@@ -91,7 +94,10 @@ interface PlayerState {
   reduceGlass: boolean;
   fullscreenBgMode: FullscreenBgMode;
   audioQuality: AudioQuality;
+  discordRpcEnabled: boolean;
   ytMusicSignedIn: boolean;
+  ytMusicAccount: YtMusicAccountProfile | null;
+  ytMusicLastSyncedAt: number | null;
   spicyLyricsKey: string;
 
   playTrack: (track: Track, queue?: Track[], context?: QueueContext | null) => void;
@@ -118,6 +124,7 @@ interface PlayerState {
   toggleFullscreenLyrics: () => void;
   setImmersiveFullscreenOpen: (open: boolean) => void;
   toggleImmersiveFullscreen: () => void;
+  setAccountModalOpen: (open: boolean) => void;
   toggleLike: (track: Track) => void;
   createPlaylist: (name: string) => string;
   updatePlaylist: (id: string, patch: { name?: string; coverUrl?: string | null }) => void;
@@ -135,6 +142,9 @@ interface PlayerState {
   setReduceGlass: (reduce: boolean) => void;
   setFullscreenBgMode: (mode: FullscreenBgMode) => void;
   setAudioQuality: (quality: AudioQuality) => void;
+  setDiscordRpcEnabled: (enabled: boolean) => void;
+  setYtMusicAuth: (signedIn: boolean, account?: YtMusicAccountProfile | null) => void;
+  mergeYtMusicLibrary: (sync: YtMusicLibrarySync) => { addedLikes: number; syncedPlaylists: number };
   setSpicyLyricsKey: (key: string) => void;
 }
 
@@ -331,6 +341,7 @@ export const usePlayerStore = create<PlayerState>()(
       nowPlayingOpen: false,
       fullscreenLyricsOpen: false,
       immersiveFullscreenOpen: false,
+      accountModalOpen: false,
 
       likedTracks: [],
       recentlyPlayed: [],
@@ -346,7 +357,10 @@ export const usePlayerStore = create<PlayerState>()(
       reduceGlass: false,
       fullscreenBgMode: "video",
       audioQuality: DEFAULT_AUDIO_QUALITY,
+      discordRpcEnabled: true,
       ytMusicSignedIn: false,
+      ytMusicAccount: null,
+      ytMusicLastSyncedAt: null,
       spicyLyricsKey: "",
 
       playTrack: (rawTrack, queue, context) => {
@@ -623,6 +637,7 @@ export const usePlayerStore = create<PlayerState>()(
         syncBrowserFullscreen(next);
         set({ immersiveFullscreenOpen: next });
       },
+      setAccountModalOpen: (accountModalOpen) => set({ accountModalOpen }),
 
       toggleLike: (rawTrack) =>
         set((s) => {
@@ -787,6 +802,96 @@ export const usePlayerStore = create<PlayerState>()(
         if (!get().ytMusicSignedIn && requiresYtMusicAccount(next)) return;
         set({ audioQuality: next });
       },
+      setDiscordRpcEnabled: (discordRpcEnabled) => set({ discordRpcEnabled }),
+      setYtMusicAuth: (signedIn, account) =>
+        set((s) => ({
+          ytMusicSignedIn: signedIn,
+          ytMusicAccount: signedIn ? (account !== undefined ? account : s.ytMusicAccount) : null,
+          ...(!signedIn && requiresYtMusicAccount(s.audioQuality)
+            ? { audioQuality: DEFAULT_AUDIO_QUALITY }
+            : {}),
+          ...(!signedIn ? { ytMusicLastSyncedAt: null } : {}),
+        })),
+      mergeYtMusicLibrary: (sync) => {
+        let addedLikes = 0;
+        const syncedPlaylists = sync.playlists.length;
+        set((s) => {
+          const seenLikeIds = new Set(s.likedTracks.map((t) => t.id));
+          const incomingLikes: Track[] = [];
+          for (const raw of sync.likedTracks) {
+            const track = normalizeTrack(raw);
+            if (!seenLikeIds.has(track.id)) {
+              seenLikeIds.add(track.id);
+              incomingLikes.push(track);
+            }
+          }
+          addedLikes = incomingLikes.length;
+          const likedTracks =
+            addedLikes > 0 ? [...s.likedTracks, ...incomingLikes] : s.likedTracks;
+
+          const now = Date.now();
+          const existingById = new Map(s.playlists.map((p) => [p.id, p]));
+          const incomingById = new Map<string, Playlist>();
+          for (const pl of sync.playlists) {
+            const localId = `ytm-${pl.id}`;
+            const prev = existingById.get(localId);
+            const tracks = pl.tracks.map(normalizeTrack);
+            const cover = pl.coverUrl
+              ? upgradeThumbnailUrl(pl.coverUrl)
+              : tracks[0]?.thumbnailUrl;
+            incomingById.set(localId, {
+              id: localId,
+              name: pl.name,
+              ...(cover ? { coverUrl: cover } : {}),
+              tracks,
+              createdAt: prev?.createdAt ?? now,
+              updatedAt: now,
+            });
+          }
+
+          const updatedExisting = s.playlists.map((p) => incomingById.get(p.id) ?? p);
+          const brandNew = Array.from(incomingById.values()).filter(
+            (p) => !existingById.has(p.id),
+          );
+          const playlists =
+            brandNew.length > 0 ? [...updatedExisting, ...brandNew] : updatedExisting;
+
+          let trackPlayCounts = { ...s.trackPlayCounts };
+          let artistPlayCounts = { ...s.artistPlayCounts };
+          for (const track of [
+            ...incomingLikes,
+            ...brandNew.flatMap((p) => p.tracks),
+          ]) {
+            if (!track.sourceId || trackPlayCounts[track.sourceId]) continue;
+            const bumped = recordTastePlay(trackPlayCounts, artistPlayCounts, track);
+            trackPlayCounts = bumped.trackPlayCounts;
+            artistPlayCounts = bumped.artistPlayCounts;
+          }
+
+          const forYouSnapshot =
+            addedLikes > 0 || brandNew.length > 0 || !s.forYouSnapshot
+              ? (computeForYouSnapshot({
+                  recentlyPlayed: s.recentlyPlayed,
+                  likedTracks,
+                  playlists,
+                  trackPlayCounts,
+                  artistPlayCounts,
+                }) ?? s.forYouSnapshot)
+              : s.forYouSnapshot;
+
+          return {
+            ytMusicSignedIn: true,
+            ytMusicAccount: sync.account ?? s.ytMusicAccount,
+            ytMusicLastSyncedAt: now,
+            likedTracks,
+            playlists,
+            trackPlayCounts,
+            artistPlayCounts,
+            forYouSnapshot,
+          };
+        });
+        return { addedLikes, syncedPlaylists };
+      },
       setSpicyLyricsKey: (spicyLyricsKey) => set({ spicyLyricsKey: spicyLyricsKey.trim() }),
     }),
     {
@@ -842,10 +947,22 @@ export const usePlayerStore = create<PlayerState>()(
           }
         }
 
+        const ytMusicSignedIn = Boolean(saved.ytMusicSignedIn);
+        const ytMusicAccount =
+          ytMusicSignedIn &&
+          saved.ytMusicAccount &&
+          typeof saved.ytMusicAccount.name === "string"
+            ? saved.ytMusicAccount
+            : null;
+        const ytMusicLastSyncedAt =
+          ytMusicSignedIn && typeof saved.ytMusicLastSyncedAt === "number"
+            ? saved.ytMusicLastSyncedAt
+            : null;
         const normalizedQuality = normalizeAudioQuality(saved.audioQuality);
-        const audioQuality = requiresYtMusicAccount(normalizedQuality)
-          ? DEFAULT_AUDIO_QUALITY
-          : normalizedQuality;
+        const audioQuality =
+          !ytMusicSignedIn && requiresYtMusicAccount(normalizedQuality)
+            ? DEFAULT_AUDIO_QUALITY
+            : normalizedQuality;
         const seasonalTheme = normalizeSeasonalTheme(
           saved.seasonalTheme,
           currentState.seasonalTheme,
@@ -905,7 +1022,10 @@ export const usePlayerStore = create<PlayerState>()(
           ...currentState,
           ...saved,
           seasonalTheme,
-          ytMusicSignedIn: false,
+          discordRpcEnabled: saved.discordRpcEnabled !== false,
+          ytMusicSignedIn,
+          ytMusicAccount,
+          ytMusicLastSyncedAt,
           audioQuality,
           currentTrack: restoredTrack,
           queue,
@@ -914,6 +1034,7 @@ export const usePlayerStore = create<PlayerState>()(
           isPlaying: false,
           isLoading: false,
           error: null,
+          accountModalOpen: false,
           likedTracks,
           recentlyPlayed,
           recentCollections,
@@ -950,6 +1071,10 @@ export const usePlayerStore = create<PlayerState>()(
           reduceGlass: state.reduceGlass,
           fullscreenBgMode: state.fullscreenBgMode,
           audioQuality: state.audioQuality,
+          discordRpcEnabled: state.discordRpcEnabled,
+          ytMusicSignedIn: state.ytMusicSignedIn,
+          ytMusicAccount: state.ytMusicAccount,
+          ytMusicLastSyncedAt: state.ytMusicLastSyncedAt,
           spicyLyricsKey: state.spicyLyricsKey,
           volume: state.volume,
         };

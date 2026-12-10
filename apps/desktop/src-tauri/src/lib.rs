@@ -29,7 +29,7 @@ const STREAM_CACHE_MAX: usize = 50;
 const HEAD_CACHE_MAX: usize = 12;
 const DISCORD_CLIENT_ID: &str = "1580609963846410381";
 const DISCORD_MUZE_LOGO_URL: &str =
-    "https://raw.githubusercontent.com/BimaSatyaM/Muze/main/docs/design/muze-logo.png";
+    "https://cdn.discordapp.com/app-icons/1580609963846410381/19ba50be18c88e73173a686ca5d41762.png?size=256";
 
 struct AppLifecycleState {
     quitting: AtomicBool,
@@ -262,6 +262,7 @@ fn build_discord_activity_cmd(payload: &DiscordPresencePayload, nonce: u64) -> s
         .or_else(|| clean_sid.map(|sid| format!("https://i.ytimg.com/vi/{sid}/hqdefault.jpg")));
 
     let mut activity = serde_json::Map::new();
+    activity.insert("name".to_string(), serde_json::json!("Muze \u{266B}"));
     activity.insert("type".to_string(), serde_json::json!(2));
     activity.insert("status_display_type".to_string(), serde_json::json!(1));
     activity.insert("details".to_string(), serde_json::json!(details));

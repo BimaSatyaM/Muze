@@ -758,7 +758,7 @@ app.post("/api/ytm/logout", (c) => {
 
 const DISCORD_CLIENT_ID = "1580609963846410381";
 const DISCORD_MUZE_LOGO_URL =
-  "https://raw.githubusercontent.com/BimaSatyaM/Muze/main/docs/design/muze-logo.png";
+  "https://cdn.discordapp.com/app-icons/1580609963846410381/19ba50be18c88e73173a686ca5d41762.png?size=256";
 
 interface DevDiscordPayload {
   active: boolean;
@@ -820,6 +820,7 @@ function writeDevDiscordActivity(payload: DevDiscordPayload): void {
         : undefined;
 
   const activity: Record<string, unknown> = {
+    name: "Muze \u266B",
     type: 2,
     status_display_type: 1,
     details: clampDiscordField(payload.title, "Listening on Muze"),

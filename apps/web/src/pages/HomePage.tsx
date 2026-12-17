@@ -383,7 +383,13 @@ export function HomePage() {
     if (busyMixId === seedTrack.sourceId) return;
     setBusyMixId(seedTrack.sourceId);
     try {
-      const radio = await getTrackRadio(seedTrack.sourceId);
+      const radio = await getTrackRadio(seedTrack.sourceId, {
+        seedTrack: {
+          title: seedTrack.title,
+          artist: seedTrack.artist,
+          durationSec: seedTrack.durationSec,
+        },
+      });
       const list = radio.length > 0 ? [seedTrack, ...radio.filter((t) => t.id !== seedTrack.id)] : [seedTrack];
       playQueue(list, {
         context: {

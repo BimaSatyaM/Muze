@@ -284,7 +284,7 @@ export function parseYouTubeTrackCredits(
   };
 }
 
-function normalizeMatchText(input: string): string {
+export function normalizeMatchText(input: string): string {
   return input
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")

@@ -29,6 +29,17 @@ import {
   interleaveRecommendations,
 } from "./types.ts";
 import {
+  rankSmartRadioCandidates,
+  type SmartRadioOptions,
+} from "./radio.ts";
+import {
+  parsePlaylistSourceUrl,
+  parseSpotifyEmbedHtml,
+  pickBestImportedTrackMatch,
+  type ImportedTrackSeed,
+  type InspectPlaylistImportResult,
+} from "./playlist-import.ts";
+import {
   UnrestrictedHeaders,
   engineFetch,
   getCustomEngineFetch,
@@ -817,13 +828,14 @@ const FALLBACK_ADAPTIVE_CLIENTS: Types.InnerTubeClient[] = ["YTMUSIC", "IOS"];
 export async function resolveAudioStream(
   videoId: string,
   quality: AudioQuality = "normal",
+  allowAdaptive = true,
 ): Promise<StreamSource> {
   const yt = await getInnertube();
   let lastError: unknown = null;
 
   try {
     const info = await yt.getBasicInfo(videoId, { client: "YTMUSIC" });
-    if (Boolean(getEngineCookie()) && (quality === "high" || quality === "hifi")) {
+    if (allowAdaptive && Boolean(getEngineCookie()) && (quality === "high" || quality === "hifi")) {
       const adaptiveAudio = (info.streaming_data?.adaptive_formats ?? []).filter(
         (f) => f.has_audio && !f.has_video,
       );
@@ -975,6 +987,149 @@ export async function getTrackRadio(videoId: string, limit = 25): Promise<Track[
     if (tracks.length >= limit) break;
   }
   return tracks;
+}
+
+interface RelatedTrackBundle {
+  songs: Track[];
+  playlistIds: string[];
+  similarArtists: Array<{ name: string; id?: string }>;
+}
+
+async function fetchRelatedTrackBundle(videoId: string): Promise<RelatedTrackBundle> {
+  const empty: RelatedTrackBundle = { songs: [], playlistIds: [], similarArtists: [] };
+  try {
+    const yt = await getInnertube();
+    const rel = (await yt.music.getRelated(videoId)) as {
+      contents?: Array<{
+        type?: string;
+        header?: { title?: RawTextObj };
+        title?: RawTextObj;
+        contents?: RawItem[];
+      }>;
+    };
+
+    const songs: Track[] = [];
+    const seenSongs = new Set<string>([videoId]);
+    const playlistIds: string[] = [];
+    const seenPlaylists = new Set<string>();
+    const similarArtists: Array<{ name: string; id?: string }> = [];
+    const seenArtists = new Set<string>();
+
+    for (const sec of rel?.contents ?? []) {
+      const heading = (textOf(sec.header?.title) || textOf(sec.title)).toLowerCase();
+      const items = sec.contents ?? [];
+      if (items.length === 0) continue;
+
+      if (/other performance|cover|version/i.test(heading)) continue;
+
+      if (/artist/i.test(heading)) {
+        for (const item of items) {
+          const name = (textOf(item.title) || item.name || "").trim();
+          if (!name) continue;
+          const key = name.toLowerCase();
+          if (seenArtists.has(key)) continue;
+          seenArtists.add(key);
+          similarArtists.push({ name, ...(item.id ? { id: item.id } : {}) });
+          if (similarArtists.length >= 12) break;
+        }
+        continue;
+      }
+
+      if (/playlist/i.test(heading)) {
+        for (const item of items) {
+          const rawId = item.id?.trim();
+          if (!rawId) continue;
+          const cleanId = rawId.replace(/^VL/, "");
+          if (!cleanId || seenPlaylists.has(cleanId)) continue;
+          seenPlaylists.add(cleanId);
+          playlistIds.push(cleanId);
+          if (playlistIds.length >= 6) break;
+        }
+        continue;
+      }
+
+      if (/you might also like|similar|related|song/i.test(heading) || songs.length === 0) {
+        for (const item of items) {
+          const track = toTrack(item);
+          if (!track || seenSongs.has(track.sourceId)) continue;
+          seenSongs.add(track.sourceId);
+          songs.push(track);
+          if (songs.length >= 20) break;
+        }
+      }
+    }
+
+    return { songs, playlistIds, similarArtists };
+  } catch {
+    return empty;
+  }
+}
+
+export async function getSmartTrackRadio(
+  videoId: string,
+  options: SmartRadioOptions = {},
+): Promise<Track[]> {
+  const limit = Math.max(5, Math.min(35, options.limit ?? 22));
+  const extraAnchors = Array.from(
+    new Set((options.anchorIds ?? []).filter((id) => id && id !== videoId)),
+  ).slice(0, 2);
+
+  const [relatedRes, primaryRes, ...anchorRes] = await Promise.allSettled([
+    fetchRelatedTrackBundle(videoId),
+    getTrackRadio(videoId, 16),
+    ...extraAnchors.map((id) => getTrackRadio(id, 14)),
+  ]);
+
+  const related: RelatedTrackBundle =
+    relatedRes.status === "fulfilled"
+      ? relatedRes.value
+      : { songs: [], playlistIds: [], similarArtists: [] };
+  const upNextPrimary = primaryRes.status === "fulfilled" ? primaryRes.value : [];
+  const anchorRadios: Track[][] = anchorRes
+    .filter((r): r is PromiseFulfilledResult<Track[]> => r.status === "fulfilled")
+    .map((r) => r.value);
+
+  // Pull up to 3 human-curated mood playlists from getRelated for Spotify-style playlist co-occurrence
+  const plIds = related.playlistIds.slice(0, 3);
+  const seedArtistLower = options.seedTrack?.artist?.split(/[,&]/)[0]?.trim().toLowerCase() ?? "";
+  const neighborSeed =
+    extraAnchors.length === 0
+      ? (related.songs.find(
+          (t) =>
+            t.sourceId !== videoId &&
+            (!seedArtistLower || !t.artist.toLowerCase().includes(seedArtistLower)),
+        ) ?? related.songs[0])
+      : undefined;
+
+  const [neighborRes, ...playlistResults] = await Promise.allSettled([
+    neighborSeed ? getTrackRadio(neighborSeed.sourceId, 14) : Promise.resolve<Track[]>([]),
+    ...plIds.map((plId) => getRemotePlaylist(plId, 0)),
+  ]);
+
+  if (neighborRes.status === "fulfilled" && neighborRes.value.length > 0) {
+    anchorRadios.push(neighborRes.value);
+  }
+
+  const playlistPools: Track[][] = [];
+  for (const res of playlistResults) {
+    if (res.status !== "fulfilled" || !res.value?.tracks?.length) continue;
+    playlistPools.push(res.value.tracks.slice(0, 45));
+  }
+
+  return rankSmartRadioCandidates({
+    seedId: videoId,
+    seedTrack: options.seedTrack,
+    relatedSongs: related.songs,
+    playlistPools,
+    upNextPrimary,
+    anchorRadios,
+    similarArtists: related.similarArtists,
+    anchorArtists: options.anchorArtists,
+    excludeIds: options.excludeIds,
+    excludeTitleKeys: options.excludeTitleKeys,
+    skippedArtists: options.skippedArtists,
+    limit,
+  });
 }
 
 function mapVideoCandidates(res: { contents?: unknown } | undefined): VideoCandidate[] {
@@ -1716,4 +1871,92 @@ export async function syncYtMusicLibrary(): Promise<YtMusicLibrarySync> {
     likedTracks,
     playlists,
   };
+}
+
+export async function inspectPlaylistImportUrl(
+  rawUrl: string,
+): Promise<InspectPlaylistImportResult> {
+  const parsed = parsePlaylistSourceUrl(rawUrl);
+  if (!parsed) {
+    throw new Error("Paste a valid Spotify or YouTube Music playlist URL.");
+  }
+
+  if (parsed.kind === "youtube") {
+    const detail = await getRemotePlaylist(parsed.id, 2);
+    if (!detail || detail.tracks.length === 0) {
+      throw new Error("Could not load that YouTube playlist. Make sure it is public or unlisted.");
+    }
+    return {
+      source: "youtube",
+      name: detail.title,
+      ...(detail.thumbnailUrl ? { coverUrl: detail.thumbnailUrl } : {}),
+      tracks: detail.tracks,
+    };
+  }
+
+  const embedUrl = `https://open.spotify.com/embed/playlist/${encodeURIComponent(parsed.id)}`;
+  const res = await engineFetch(embedUrl, {
+    headers: {
+      "User-Agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      Accept: "text/html,application/xhtml+xml",
+    },
+  });
+  if (!res.ok) {
+    throw new Error("Could not load that Spotify playlist. Make sure it is set to Public.");
+  }
+
+  const html = await res.text();
+  const spotify = parseSpotifyEmbedHtml(html);
+  if (!spotify || spotify.entries.length === 0) {
+    throw new Error(
+      "No public tracks found in that Spotify playlist. For private or large playlists, export a CSV and import from file.",
+    );
+  }
+
+  return {
+    source: "spotify",
+    name: spotify.name || "Spotify Playlist",
+    ...(spotify.coverUrl ? { coverUrl: spotify.coverUrl } : {}),
+    entries: spotify.entries,
+    ...(spotify.truncatedAt100 ? { truncatedAt100: true } : {}),
+  };
+}
+
+export async function resolveImportedTrack(seed: ImportedTrackSeed): Promise<Track | null> {
+  const title = seed.title.trim();
+  const artist = seed.artist.trim();
+  if (!title) return null;
+
+  const primaryArtist = artist.split(/[,;&]/)[0]?.trim() || artist;
+  const query = `${title} ${primaryArtist}`.trim();
+  const yt = await getInnertube();
+
+  const extractCandidates = (res: { contents?: unknown } | undefined): Track[] => {
+    const out: Track[] = [];
+    const seen = new Set<string>();
+    for (const item of collectShelfItems(res)) {
+      const track = toTrack(item);
+      if (!track || seen.has(track.sourceId)) continue;
+      seen.add(track.sourceId);
+      out.push(track);
+      if (out.length >= 8) break;
+    }
+    return out;
+  };
+
+  try {
+    const songRes = await yt.music.search(query, { type: "song" });
+    const songMatch = pickBestImportedTrackMatch(extractCandidates(songRes), seed);
+    if (songMatch) return songMatch;
+  } catch {
+    // Fall back to unfiltered music search
+  }
+
+  try {
+    const anyRes = await yt.music.search(query);
+    return pickBestImportedTrackMatch(extractCandidates(anyRes), seed);
+  } catch {
+    return null;
+  }
 }

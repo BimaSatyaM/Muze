@@ -406,7 +406,7 @@ export function SettingsPage() {
               Discord Rich Presence
             </div>
             <div className="text-[13px] text-[var(--text-secondary)]">
-              Shows your current song, album cover, and live progress bar on your Discord profile.
+              Shows your active or paused song, album cover, and playback progress on your Discord profile.
             </div>
           </div>
           <button

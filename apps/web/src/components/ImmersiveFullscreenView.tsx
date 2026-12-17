@@ -358,8 +358,14 @@ export function ImmersiveFullscreenView() {
       )}
       {currentTrack && wantsVideo && mv?.videoId && !videoFailed && (
         <video
-          key={mv.videoId}
-          ref={videoRef}
+          ref={(node) => {
+            if (!node && videoRef.current) {
+              videoRef.current.pause();
+              videoRef.current.removeAttribute("src");
+              videoRef.current.load();
+            }
+            videoRef.current = node;
+          }}
           src={getVideoStreamUrl(mv.videoId)}
           muted
           playsInline

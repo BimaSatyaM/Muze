@@ -4,11 +4,14 @@ import type {
   ArtistDetail,
   AudioQuality,
   HomeFeedData,
+  ImportedTrackSeed,
+  InspectPlaylistImportResult,
   LyricsData,
   ProfileDetail,
   RemotePlaylistDetail,
   SearchResults,
   SearchSuggestions,
+  SmartRadioOptions,
   Track,
   TrackDetails,
   TrackMusicVideo,
@@ -225,6 +228,42 @@ export async function getRemotePlaylist(id: string): Promise<RemotePlaylistDetai
   return data.playlist;
 }
 
+export async function inspectPlaylistImport(url: string): Promise<InspectPlaylistImportResult> {
+  if (isDesktopInProcess()) {
+    const desktop = await loadDesktopApi();
+    return desktop.desktopInspectPlaylistImportUrl(url);
+  }
+  const res = await fetch(apiUrl("/api/playlists/import/inspect"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error ?? `Failed to inspect playlist (${res.status})`);
+  }
+  return (await res.json()) as InspectPlaylistImportResult;
+}
+
+export async function matchImportedTrack(seed: ImportedTrackSeed): Promise<Track | null> {
+  if (isDesktopInProcess()) {
+    const desktop = await loadDesktopApi();
+    return desktop.desktopResolveImportedTrack(seed);
+  }
+  try {
+    const res = await fetch(apiUrl("/api/playlists/import/match"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(seed),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { track?: Track | null };
+    return data.track ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function getTrackDetails(track: Track): Promise<TrackDetails> {
   if (isDesktopInProcess()) {
     const desktop = await loadDesktopApi();
@@ -241,13 +280,22 @@ export async function getTrackDetails(track: Track): Promise<TrackDetails> {
   return data.details;
 }
 
-export async function getTrackRadio(sourceId: string): Promise<Track[]> {
+export async function getTrackRadio(
+  sourceId: string,
+  options?: SmartRadioOptions,
+): Promise<Track[]> {
   if (isDesktopInProcess()) {
     const desktop = await loadDesktopApi();
-    return desktop.desktopGetTrackRadio(sourceId);
+    return desktop.desktopGetTrackRadio(sourceId, options);
   }
   try {
-    const res = await fetch(apiUrl(`/api/tracks/${encodeURIComponent(sourceId)}/radio`));
+    const res = options
+      ? await fetch(apiUrl(`/api/tracks/${encodeURIComponent(sourceId)}/radio`), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(options),
+        })
+      : await fetch(apiUrl(`/api/tracks/${encodeURIComponent(sourceId)}/radio`));
     if (!res.ok) return [];
     const data = (await res.json()) as { tracks?: Track[] };
     return Array.isArray(data.tracks) ? data.tracks : [];
@@ -474,11 +522,14 @@ export async function syncYtMusicAccountLibrary(): Promise<YtMusicLibrarySync> {
 
 export interface DiscordPresenceUpdate {
   active: boolean;
+  paused?: boolean;
   title?: string;
   artist?: string;
   album?: string;
   thumbnailUrl?: string;
   sourceId?: string;
+  positionSec?: number;
+  durationSec?: number;
   startTimestamp?: number;
   endTimestamp?: number;
 }
@@ -489,6 +540,16 @@ export function syncDiscordPresence(payload: DiscordPresenceUpdate): void {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
+    keepalive: !payload.active,
+  }).catch(() => {});
+}
+
+export function syncDesktopPlaybackState(playing: boolean): void {
+  if (!isDesktopInProcess()) return;
+  void fetch(apiUrl("/__muze_taskbar/state"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ playing }),
   }).catch(() => {});
 }
 

@@ -15,12 +15,15 @@ import {
   getProfileDetail,
   getRemotePlaylist,
   getSearchSuggestions,
+  getSmartTrackRadio,
   getTrackDetails,
   getTrackRadio,
   getYtMusicAccountProfile,
+  inspectPlaylistImportUrl,
   isYtMusicAuthenticated,
   resetInnertubeSession,
   resolveAudioStream,
+  resolveImportedTrack,
   resolveVideoStream,
   searchCatalog,
   setYtMusicCookie,
@@ -184,7 +187,9 @@ async function getCachedStream(
   }
 
   const resolver =
-    kind === "video" ? resolveVideoStream(videoId) : resolveAudioStream(videoId, quality);
+    kind === "video"
+      ? resolveVideoStream(videoId)
+      : resolveAudioStream(videoId, quality, !forceRefresh);
 
   const job = resolver
     .then((source) => {
@@ -447,23 +452,26 @@ app.get("/api/tracks/:id/stream", async (c) => {
       }
     }
 
-    const upstreamHeaders: Record<string, string> = {};
-    if (match) {
-      // Bounded 2MB range slices avoid googlevideo open-range bandwidth throttling and socket stalls
-      const boundedEnd = end !== undefined ? end : start + STREAM_CHUNK_BYTES - 1;
-      upstreamHeaders["Range"] = `bytes=${start}-${boundedEnd}`;
-    } else if (range) {
-      upstreamHeaders["Range"] = range;
-    }
+    const buildUpstreamHeaders = (audioOnly?: boolean): Record<string, string> => {
+      if (match) {
+        const chunkBytes = audioOnly ? 512 * 1024 : STREAM_CHUNK_BYTES;
+        const boundedEnd = end !== undefined ? end : start + chunkBytes - 1;
+        return { Range: `bytes=${start}-${boundedEnd}` };
+      }
+      return range ? { Range: range } : {};
+    };
 
-    const { source, upstream } = await fetchWithRefresh(
-      videoId,
-      kind,
-      quality,
-      upstreamHeaders,
-      undefined,
-      forceRefresh,
-    );
+    let source = await getCachedStream(videoId, kind, quality, forceRefresh);
+    let upstream = await fetch(source.url, { headers: buildUpstreamHeaders(source.audioOnly) });
+    if (upstream.status === 403 || upstream.status === 410) {
+      streamCache.delete(cacheKey);
+      headCache.delete(cacheKey);
+      if (forceRefresh) {
+        resetInnertubeSession();
+      }
+      source = await getCachedStream(videoId, kind, quality, true);
+      upstream = await fetch(source.url, { headers: buildUpstreamHeaders(source.audioOnly) });
+    }
 
     if (!upstream.ok && upstream.status !== 206) {
       streamCache.delete(cacheKey);
@@ -626,6 +634,48 @@ app.get("/api/playlists/:id", async (c) => {
   }
 });
 
+app.post("/api/playlists/import/inspect", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { url?: unknown };
+  const rawUrl = typeof body.url === "string" ? body.url.trim() : "";
+  if (!rawUrl) {
+    return c.json({ error: "Missing playlist URL" }, 400);
+  }
+  try {
+    const result = await inspectPlaylistImportUrl(rawUrl);
+    return c.json(result);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Failed to load playlist";
+    return c.json({ error: message }, 400);
+  }
+});
+
+app.post("/api/playlists/import/match", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    title?: unknown;
+    artist?: unknown;
+    durationSec?: unknown;
+  };
+  const title = typeof body.title === "string" ? body.title.trim() : "";
+  const artist = typeof body.artist === "string" ? body.artist.trim() : "";
+  const durationSec =
+    typeof body.durationSec === "number" && Number.isFinite(body.durationSec) && body.durationSec > 0
+      ? Math.round(body.durationSec)
+      : undefined;
+  if (!title) {
+    return c.json({ track: null });
+  }
+  try {
+    const track = await resolveImportedTrack({
+      title: title.slice(0, 180),
+      artist: artist.slice(0, 180),
+      ...(durationSec ? { durationSec } : {}),
+    });
+    return c.json({ track });
+  } catch {
+    return c.json({ track: null });
+  }
+});
+
 app.get("/api/tracks/:id/mv", async (c) => {
   const videoId = c.req.param("id");
   if (!/^[\w-]{6,20}$/.test(videoId)) {
@@ -665,8 +715,82 @@ app.get("/api/tracks/:id/radio", async (c) => {
   }
   try {
     const tracks = await cachedAsync(radioCache, videoId, DETAILS_TTL_MS, 40, () =>
-      getTrackRadio(videoId),
+      getSmartTrackRadio(videoId),
     );
+    return c.json({ tracks });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Failed to load radio";
+    return c.json({ error: message }, 502);
+  }
+});
+
+app.post("/api/tracks/:id/radio", async (c) => {
+  const videoId = c.req.param("id");
+  if (!/^[\w-]{6,20}$/.test(videoId)) {
+    return c.json({ error: "Invalid track id" }, 400);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as {
+    seedTrack?: { title?: string; artist?: string; durationSec?: number };
+    anchorIds?: unknown;
+    anchorArtists?: unknown;
+    excludeIds?: unknown;
+    excludeTitleKeys?: unknown;
+    skippedArtists?: unknown;
+    limit?: unknown;
+  };
+  const cleanIdList = (val: unknown, max: number) =>
+    Array.isArray(val)
+      ? val
+          .filter((x): x is string => typeof x === "string" && /^[\w-]{6,20}$/.test(x))
+          .slice(0, max)
+      : [];
+  const cleanStrList = (val: unknown, max: number) =>
+    Array.isArray(val)
+      ? val
+          .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+          .map((x) => x.trim().slice(0, 80))
+          .slice(0, max)
+      : [];
+
+  const anchorIds = cleanIdList(body.anchorIds, 3);
+  const excludeIds = cleanIdList(body.excludeIds, 120);
+  const excludeTitleKeys = cleanStrList(body.excludeTitleKeys, 120);
+  const anchorArtists = cleanStrList(body.anchorArtists, 6);
+  const skippedArtists = cleanStrList(body.skippedArtists, 30);
+  const limit =
+    typeof body.limit === "number" && Number.isFinite(body.limit)
+      ? Math.max(5, Math.min(35, Math.round(body.limit)))
+      : 22;
+  const seedTrack =
+    body.seedTrack && typeof body.seedTrack.title === "string" && typeof body.seedTrack.artist === "string"
+      ? {
+          title: body.seedTrack.title.slice(0, 160),
+          artist: body.seedTrack.artist.slice(0, 160),
+          ...(typeof body.seedTrack.durationSec === "number"
+            ? { durationSec: body.seedTrack.durationSec }
+            : {}),
+        }
+      : undefined;
+
+  const isSimpleRequest =
+    anchorIds.length === 0 &&
+    excludeIds.length === 0 &&
+    excludeTitleKeys.length === 0 &&
+    skippedArtists.length === 0;
+  try {
+    const tracks = isSimpleRequest
+      ? await cachedAsync(radioCache, `${videoId}::${seedTrack?.title ?? ""}`, DETAILS_TTL_MS, 40, () =>
+          getSmartTrackRadio(videoId, { seedTrack, limit }),
+        )
+      : await getSmartTrackRadio(videoId, {
+          seedTrack,
+          anchorIds,
+          anchorArtists,
+          excludeIds,
+          excludeTitleKeys,
+          skippedArtists,
+          limit,
+        });
     return c.json({ tracks });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to load radio";
@@ -762,11 +886,14 @@ const DISCORD_MUZE_LOGO_URL =
 
 interface DevDiscordPayload {
   active: boolean;
+  paused?: boolean;
   title?: string;
   artist?: string;
   album?: string;
   thumbnailUrl?: string;
   sourceId?: string;
+  positionSec?: number;
+  durationSec?: number;
   startTimestamp?: number;
   endTimestamp?: number;
 }
@@ -777,6 +904,38 @@ function clampDiscordField(raw: string | undefined, fallback: string): string {
   if (chars.length < 2) return `${base} `;
   if (chars.length > 120) return `${chars.slice(0, 117).join("")}...`;
   return base;
+}
+
+function formatDiscordClock(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const pad = (n: number) => String(n).padStart(2, "0");
+  if (safe >= 3600) {
+    return `${Math.floor(safe / 3600)}:${pad(Math.floor((safe % 3600) / 60))}:${pad(safe % 60)}`;
+  }
+  return `${Math.floor(safe / 60)}:${pad(safe % 60)}`;
+}
+
+function formatDiscordArtist(
+  raw: string | undefined,
+  paused: boolean,
+  positionSec?: number,
+  durationSec?: number,
+): string {
+  const base = (raw ?? "").trim() || "Unknown artist";
+  if (!paused) return clampDiscordField(base, "Unknown artist");
+  const hasPos = typeof positionSec === "number" && Number.isFinite(positionSec) && positionSec >= 0;
+  const hasDur = typeof durationSec === "number" && Number.isFinite(durationSec) && durationSec > 0;
+  const suffix = hasPos && hasDur
+    ? ` \u00B7 Paused (${formatDiscordClock(Math.min(positionSec, durationSec))} / ${formatDiscordClock(durationSec)})`
+    : hasPos
+      ? ` \u00B7 Paused (${formatDiscordClock(positionSec)})`
+      : " \u00B7 Paused";
+  const maxBase = Math.max(0, 120 - Array.from(suffix).length);
+  const chars = Array.from(base);
+  if (chars.length > maxBase) {
+    return `${chars.slice(0, Math.max(0, maxBase - 3)).join("")}...${suffix}`;
+  }
+  return `${base}${suffix}`;
 }
 
 function encodeDiscordFrame(opcode: number, payload: unknown): Buffer {
@@ -811,6 +970,32 @@ function writeDevDiscordActivity(payload: DevDiscordPayload): void {
 
   const sid = payload.sourceId?.trim();
   const safeSid = sid && /^[A-Za-z0-9_-]{1,24}$/.test(sid) ? sid : undefined;
+  const hasTrack = Boolean(payload.title?.trim() || safeSid);
+  if (!hasTrack) {
+    devDiscordSocket.write(
+      encodeDiscordFrame(1, {
+        cmd: "SET_ACTIVITY",
+        args: {
+          pid: process.pid,
+          activity: {
+            name: "Muze \u266B",
+            type: 2,
+            status_display_type: 0,
+            details: "Exploring music",
+            state: "Idle",
+            assets: {
+              large_image: DISCORD_MUZE_LOGO_URL,
+              large_text: "Muze",
+            },
+          },
+        },
+        nonce,
+      }),
+    );
+    return;
+  }
+
+  const isPaused = Boolean(payload.paused);
   const thumb = payload.thumbnailUrl?.trim();
   const largeImage =
     thumb && thumb.startsWith("https://") && thumb.length <= 256
@@ -824,13 +1009,18 @@ function writeDevDiscordActivity(payload: DevDiscordPayload): void {
     type: 2,
     status_display_type: 1,
     details: clampDiscordField(payload.title, "Listening on Muze"),
-    state: clampDiscordField(payload.artist, "Unknown artist"),
+    state: formatDiscordArtist(
+      payload.artist,
+      isPaused,
+      payload.positionSec,
+      payload.durationSec,
+    ),
     assets: largeImage
       ? {
           large_image: largeImage,
           large_text: clampDiscordField(payload.album, "Muze"),
           small_image: DISCORD_MUZE_LOGO_URL,
-          small_text: "Muze",
+          small_text: isPaused ? "Paused" : "Muze",
         }
       : {
           large_image: DISCORD_MUZE_LOGO_URL,
@@ -838,6 +1028,7 @@ function writeDevDiscordActivity(payload: DevDiscordPayload): void {
         },
   };
   if (
+    !isPaused &&
     typeof payload.startTimestamp === "number" &&
     typeof payload.endTimestamp === "number" &&
     payload.endTimestamp > payload.startTimestamp

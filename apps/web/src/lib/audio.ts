@@ -1,5 +1,12 @@
-import { upgradeThumbnailUrl } from "@muze/core";
-import { getStreamUrl, getTrackRadio, prepareTrack, syncDiscordPresence } from "./api.ts";
+import { primaryArtistKey, trackDedupKey, upgradeThumbnailUrl, type Track } from "@muze/core";
+import {
+  getStreamUrl,
+  getTrackRadio,
+  isDesktopInProcess,
+  prepareTrack,
+  syncDesktopPlaybackState,
+  syncDiscordPresence,
+} from "./api.ts";
 import { usePlayerStore } from "../store/player.ts";
 
 type TimeListener = (currentTime: number, duration: number) => void;
@@ -58,6 +65,13 @@ class AudioEngine {
   private smoothSec = 0;
   private lastTickTime = 0;
   private radioSeedId: string | null = null;
+  private radioFetchEpoch = 0;
+  private sessionRootTrack: Track | null = null;
+  private sessionCompletedTracks: Track[] = [];
+  private sessionSkippedTrackIds = new Set<string>();
+  private sessionSkippedArtists = new Set<string>();
+  private radioAppendedIds = new Set<string>();
+  private lastEndedTrackId: string | null = null;
   private pendingSeekSec = 0;
   private lastSavedAt = 0;
   private retryCount = 0;
@@ -106,6 +120,7 @@ class AudioEngine {
         if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
         this.anchorClock();
         this.syncPositionState();
+        syncDesktopPlaybackState(true);
         this.scheduleDiscordSync(150);
         this.startLoop();
       },
@@ -143,7 +158,8 @@ class AudioEngine {
         if (pausedTrack) savePosition(pausedTrack.id, this.audio.currentTime || 0);
         this.emit(this.smoothSec);
         this.syncPositionState();
-        this.scheduleDiscordSync(1400);
+        syncDesktopPlaybackState(false);
+        this.scheduleDiscordSync(usePlayerStore.getState().isLoading ? 1400 : 250);
       },
       { signal },
     );
@@ -160,6 +176,7 @@ class AudioEngine {
           void this.audio.play();
           return;
         }
+        this.lastEndedTrackId = state.currentTrack?.id ?? null;
         state.nextTrack();
       },
       { signal },
@@ -213,6 +230,10 @@ class AudioEngine {
       () => {
         const track = usePlayerStore.getState().currentTrack;
         if (track) savePosition(track.id, this.getCurrentTime());
+        if (!isDesktopInProcess()) {
+          this.clearDiscordTimer();
+          syncDiscordPresence({ active: false });
+        }
       },
       { signal },
     );
@@ -224,6 +245,7 @@ class AudioEngine {
 
       if (state.currentTrack?.id !== prev.currentTrack?.id) {
         if (state.currentTrack) {
+          this.updateRadioSessionOnTrackChange(state, prev);
           if (state.isPlaying) {
             this.pendingSeekSec = 0;
             clearSavedPosition();
@@ -242,9 +264,10 @@ class AudioEngine {
             this.updateMediaSession();
             prepareTrack(state.currentTrack.sourceId);
             this.emit(this.pendingSeekSec);
+            this.scheduleDiscordSync(150);
           }
         } else {
-          this.radioSeedId = null;
+          this.resetRadioSession(null);
           this.pendingSeekSec = 0;
           clearSavedPosition();
           this.audio.pause();
@@ -254,6 +277,7 @@ class AudioEngine {
           this.smoothSec = 0;
           if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "none";
           this.emit(0);
+          syncDesktopPlaybackState(false);
           this.scheduleDiscordSync(0);
         }
         return;
@@ -263,7 +287,7 @@ class AudioEngine {
         if (!state.discordRpcEnabled) {
           this.clearDiscordTimer();
           syncDiscordPresence({ active: false });
-        } else if (state.isPlaying && state.currentTrack) {
+        } else {
           this.scheduleDiscordSync(50);
         }
       }
@@ -314,7 +338,11 @@ class AudioEngine {
             });
           } else if (!state.isPlaying && !this.audio.paused) {
             this.audio.pause();
+          } else if (!state.isPlaying) {
+            this.scheduleDiscordSync(150);
           }
+        } else if (!state.isPlaying) {
+          this.scheduleDiscordSync(150);
         }
       }
     });
@@ -323,6 +351,7 @@ class AudioEngine {
 
     const initial = usePlayerStore.getState();
     if (initial.currentTrack) {
+      this.sessionRootTrack = initial.currentTrack;
       const savedPos = readSavedPosition(
         initial.currentTrack.id,
         initial.currentTrack.durationSec,
@@ -339,6 +368,10 @@ class AudioEngine {
         this.updateMediaSession();
         prepareTrack(initial.currentTrack.sourceId);
       }
+    }
+    syncDesktopPlaybackState(false);
+    if (initial.discordRpcEnabled) {
+      this.scheduleDiscordSync(200);
     }
   }
 
@@ -361,21 +394,43 @@ class AudioEngine {
     this.discordTimer = window.setTimeout(() => {
       this.discordTimer = null;
       const state = usePlayerStore.getState();
-      const track = state.currentTrack;
-      if (!state.discordRpcEnabled || !track || !state.isPlaying || this.audio.paused) {
+      if (!state.discordRpcEnabled) {
         syncDiscordPresence({ active: false });
+        return;
+      }
+      const track = state.currentTrack;
+      if (!track) {
+        syncDiscordPresence({ active: true, paused: true });
         return;
       }
       const posSec = Math.max(0, this.getCurrentTime());
       const rawDur = Number.isFinite(this.audio.duration) && this.audio.duration > 0
         ? this.audio.duration
         : track.durationSec;
+      const isPaused = !state.isPlaying || (this.audio.paused && !state.isLoading);
+      if (isPaused) {
+        const positionSec = Math.floor(posSec);
+        const durationSec = rawDur > 0 ? Math.max(positionSec, Math.round(rawDur)) : undefined;
+        syncDiscordPresence({
+          active: true,
+          paused: true,
+          title: track.title,
+          artist: track.artist,
+          ...(track.album ? { album: track.album } : {}),
+          ...(track.thumbnailUrl ? { thumbnailUrl: upgradeThumbnailUrl(track.thumbnailUrl) } : {}),
+          sourceId: track.sourceId,
+          positionSec,
+          ...(durationSec ? { durationSec } : {}),
+        });
+        return;
+      }
       const nowSec = Math.floor(Date.now() / 1000);
       const startTimestamp = Math.max(0, nowSec - Math.floor(posSec));
       const endTimestamp =
         rawDur > 1 ? startTimestamp + Math.max(1, Math.round(rawDur)) : undefined;
       syncDiscordPresence({
         active: true,
+        paused: false,
         title: track.title,
         artist: track.artist,
         ...(track.album ? { album: track.album } : {}),
@@ -414,18 +469,128 @@ class AudioEngine {
     this.loadAndPlay(track.sourceId, resumeSec, this.retryCount);
   }
 
+  private resetRadioSession(rootTrack: Track | null): void {
+    this.radioFetchEpoch += 1;
+    this.radioSeedId = null;
+    this.sessionRootTrack = rootTrack;
+    this.sessionCompletedTracks = [];
+    this.sessionSkippedTrackIds.clear();
+    this.sessionSkippedArtists.clear();
+    this.radioAppendedIds.clear();
+    this.lastEndedTrackId = null;
+  }
+
+  private updateRadioSessionOnTrackChange(
+    state: ReturnType<typeof usePlayerStore.getState>,
+    prev: ReturnType<typeof usePlayerStore.getState>,
+  ): void {
+    const nextTrack = state.currentTrack;
+    if (!nextTrack) return;
+
+    const isFreshContext =
+      !this.sessionRootTrack ||
+      (state.queue !== prev.queue && !this.radioAppendedIds.has(nextTrack.id));
+    if (isFreshContext) {
+      this.resetRadioSession(nextTrack);
+      return;
+    }
+
+    const prevTrack = prev.currentTrack;
+    if (!prevTrack) return;
+
+    const prevPos = this.loadedId === prevTrack.sourceId ? (this.audio.currentTime || 0) : 0;
+    const prevDur =
+      Number.isFinite(this.audio.duration) && this.audio.duration > 0
+        ? this.audio.duration
+        : prevTrack.durationSec;
+    const endedNaturally = this.lastEndedTrackId === prevTrack.id;
+    this.lastEndedTrackId = null;
+
+    if (endedNaturally || prevPos >= 45 || (prevDur > 30 && prevPos / prevDur >= 0.5)) {
+      this.sessionCompletedTracks = [
+        prevTrack,
+        ...this.sessionCompletedTracks.filter((t) => t.sourceId !== prevTrack.sourceId),
+      ].slice(0, 4);
+      return;
+    }
+
+    const isQuickRadioSkip =
+      !endedNaturally &&
+      prevPos > 0.5 &&
+      prevPos < 25 &&
+      (prevDur <= 0 || prevPos / prevDur < 0.35) &&
+      this.radioAppendedIds.has(prevTrack.id);
+
+    if (isQuickRadioSkip) {
+      this.sessionSkippedTrackIds.add(prevTrack.sourceId);
+      const artistKey = primaryArtistKey(prevTrack.artist);
+      if (artistKey) {
+        this.sessionSkippedArtists.add(artistKey);
+        const upcomingToPrune = state.queue
+          .slice(state.queueIndex + 1)
+          .filter(
+            (t) =>
+              this.radioAppendedIds.has(t.id) && primaryArtistKey(t.artist) === artistKey,
+          )
+          .map((t) => t.id);
+        if (upcomingToPrune.length > 0) {
+          usePlayerStore.getState().pruneUpcomingTracks(upcomingToPrune);
+          this.radioSeedId = null;
+        }
+      }
+    }
+  }
+
   private fillRadioIfNeeded(): void {
     const state = usePlayerStore.getState();
     const track = state.currentTrack;
     if (!track || !state.autoplay || state.repeat !== "off") return;
-    if (state.queue.length - 1 - state.queueIndex > 1) return;
+    if (state.queue.length - 1 - state.queueIndex > 3) return;
     if (this.radioSeedId === track.id) return;
 
+    const root = this.sessionRootTrack ?? track;
+    const anchorTracks = [
+      root,
+      ...this.sessionCompletedTracks.filter((t) => t.sourceId !== root.sourceId),
+    ];
+    const anchorIds = anchorTracks
+      .map((t) => t.sourceId)
+      .filter((id) => id && id !== track.sourceId)
+      .slice(0, 2);
+    const anchorArtists = Array.from(
+      new Set(anchorTracks.map((t) => t.artist).filter(Boolean)),
+    ).slice(0, 5);
+    const excludeIds = Array.from(
+      new Set([
+        ...state.queue.map((t) => t.sourceId),
+        ...this.sessionSkippedTrackIds,
+      ]),
+    ).slice(-100);
+    const excludeTitleKeys = Array.from(
+      new Set(state.queue.map((t) => trackDedupKey(t.title, t.artist)).filter(Boolean)),
+    ).slice(-100);
+    const skippedArtists = Array.from(this.sessionSkippedArtists);
+
     this.radioSeedId = track.id;
-    void getTrackRadio(track.sourceId).then((tracks) => {
-      if (tracks.length > 0) {
-        usePlayerStore.getState().appendRadioTracks(track.id, tracks);
+    const epoch = this.radioFetchEpoch;
+    void getTrackRadio(track.sourceId, {
+      seedTrack: {
+        title: root.title,
+        artist: root.artist,
+        durationSec: root.durationSec,
+      },
+      anchorIds,
+      anchorArtists,
+      excludeIds,
+      excludeTitleKeys,
+      skippedArtists,
+      limit: 22,
+    }).then((tracks) => {
+      if (epoch !== this.radioFetchEpoch || tracks.length === 0) return;
+      for (const t of tracks) {
+        this.radioAppendedIds.add(t.id);
       }
+      usePlayerStore.getState().appendRadioTracks(track.id, tracks);
     });
   }
 
@@ -450,6 +615,12 @@ class AudioEngine {
       this.retryCount = 0;
     }
     this.audio.pause();
+    // Flush previous demuxer/decoder pipeline immediately instead of waiting for GC across track skips
+    if (this.audio.currentSrc || this.audio.getAttribute("src")) {
+      this.loadedId = null;
+      this.audio.removeAttribute("src");
+      this.audio.load();
+    }
     this.loadedId = sourceId;
     this.pendingSeekSec = startSec;
     this.lastAdvancingSec = startSec;
@@ -467,6 +638,7 @@ class AudioEngine {
       this.clearStallTimer();
       usePlayerStore.getState().setPlaying(false);
       usePlayerStore.getState().setLoading(false);
+      this.scheduleDiscordSync(150);
     });
   }
 
@@ -600,6 +772,7 @@ class AudioEngine {
       this.pendingSeekSec = clamped;
       this.smoothSec = clamped;
       this.emit(clamped);
+      this.scheduleDiscordSync(250);
       return;
     }
     const maxDuration = Number.isFinite(this.audio.duration) ? this.audio.duration : seconds;
@@ -611,9 +784,7 @@ class AudioEngine {
     if (track) savePosition(track.id, clamped);
     this.emit(clamped);
     this.syncPositionState();
-    if (!this.audio.paused && usePlayerStore.getState().isPlaying) {
-      this.scheduleDiscordSync(250);
-    }
+    this.scheduleDiscordSync(250);
   }
 
   restartOrPrev(): void {

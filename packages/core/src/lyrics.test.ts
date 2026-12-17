@@ -511,3 +511,200 @@ test("normalizeYtMusicCookie validates SAPISID + SID and aliases __Secure-3PAPIS
   assert.ok(normalized?.includes("__Secure-3PSID=sid999"));
   assert.equal(hasYtMusicAuthCookie(normalized), true);
 });
+
+test("rankSmartRadioCandidates locks vibe via playlist co-occurrence, filters noise, and honors skips", async () => {
+  const { rankSmartRadioCandidates } = await import("./radio.ts");
+  const mk = (id: string, title: string, artist: string, durationSec = 210): Track => ({
+    id: `ytmusic:${id}`,
+    sourceType: "ytmusic",
+    sourceId: id,
+    title,
+    artist,
+    durationSec,
+    thumbnailUrl: "",
+  });
+
+  const ranked = rankSmartRadioCandidates({
+    seedId: "seed1",
+    seedTrack: { title: "Someone You Loved", artist: "Lewis Capaldi", durationSec: 182 },
+    relatedSongs: [
+      mk("holdon", "Hold On", "Chord Overstreet"),
+      mk("surrender", "Surrender", "Natalie Taylor"),
+      mk("skipme", "Skipped Song", "Skipped Artist"),
+      mk("cover1", "Someone You Loved (Cover)", "Random Cover"),
+    ],
+    playlistPools: [
+      [mk("holdon", "Hold On", "Chord Overstreet"), mk("bealright", "Be Alright", "Dean Lewis")],
+      [mk("bealright", "Be Alright", "Dean Lewis"), mk("surrender", "Surrender", "Natalie Taylor")],
+    ],
+    upNextPrimary: [
+      mk("seedArtist1", "Before You Go", "Lewis Capaldi"),
+      mk("djremix", "Viral Song (DJ Koplo Remix)", "DJ Random"),
+      mk("spedup", "Sad Song (Sped Up)", "Speedy"),
+      mk("drift", "Random Drift Track", "Unrelated Artist"),
+      mk("holdon", "Hold On", "Chord Overstreet"),
+    ],
+    anchorRadios: [[mk("bealright", "Be Alright", "Dean Lewis")]],
+    similarArtists: [{ name: "Dean Lewis" }, { name: "Chord Overstreet" }],
+    skippedArtists: ["Skipped Artist"],
+    limit: 6,
+  });
+
+  // Top 2 must be multi-source vibe-locked picks (not seed artist, not remix/sped up/cover, not skipped artist)
+  assert.ok(
+    ["holdon", "bealright"].includes(ranked[0]?.sourceId ?? ""),
+    `expected consensus track first, got ${ranked[0]?.sourceId}`,
+  );
+  assert.ok(
+    ["holdon", "bealright", "surrender"].includes(ranked[1]?.sourceId ?? ""),
+    `expected consensus track second, got ${ranked[1]?.sourceId}`,
+  );
+  assert.equal(ranked.slice(0, 2).some((t) => t.artist === "Lewis Capaldi"), false);
+  assert.equal(ranked.some((t) => t.sourceId === "djremix"), false);
+  assert.equal(ranked.some((t) => t.sourceId === "spedup"), false);
+  assert.equal(ranked.some((t) => t.sourceId === "cover1"), false);
+  assert.equal(ranked.some((t) => t.sourceId === "skipme"), false);
+
+  // Never play same artist back-to-back
+  for (let i = 1; i < ranked.length; i++) {
+    assert.notEqual(ranked[i]?.artist, ranked[i - 1]?.artist);
+  }
+});
+
+test("rankSmartRadioCandidates allows remix/sped-up when seed itself is that variant", async () => {
+  const { rankSmartRadioCandidates } = await import("./radio.ts");
+  const mk = (id: string, title: string, artist: string): Track => ({
+    id: `ytmusic:${id}`,
+    sourceType: "ytmusic",
+    sourceId: id,
+    title,
+    artist,
+    durationSec: 200,
+    thumbnailUrl: "",
+  });
+
+  const ranked = rankSmartRadioCandidates({
+    seedId: "seedRemix",
+    seedTrack: { title: "Midnight Drive (Slowed + Reverb)", artist: "Nightwave", durationSec: 205 },
+    relatedSongs: [
+      mk("slow1", "Neon Rain (Slowed)", "Dreamer"),
+      mk("norm1", "Regular Song", "Popstar"),
+    ],
+    playlistPools: [],
+    upNextPrimary: [],
+    anchorRadios: [],
+    similarArtists: [],
+    limit: 5,
+  });
+
+  assert.equal(ranked[0]?.sourceId, "slow1");
+});
+
+test("rankSmartRadioCandidates prevents uncorroborated playlist outliers and duplicate title uploads", async () => {
+  const { rankSmartRadioCandidates, trackDedupKey } = await import("./radio.ts");
+  const mk = (id: string, title: string, artist: string): Track => ({
+    id: `ytmusic:${id}`,
+    sourceType: "ytmusic",
+    sourceId: id,
+    title,
+    artist,
+    durationSec: 210,
+    thumbnailUrl: "",
+  });
+
+  const ranked = rankSmartRadioCandidates({
+    seedId: "nikiSeed",
+    seedTrack: { title: "Backburner", artist: "NIKI", durationSec: 236 },
+    relatedSongs: [
+      mk("aboutyou", "About You", "The 1975"),
+      mk("cureAlt", "the cure", "Olivia Rodrigo"),
+    ],
+    playlistPools: [
+      [mk("xmas1", "Merry Christmas, Please Don't Call", "Bleachers"), mk("random1", "Random Outlier", "Random Band")],
+      [mk("xmas1", "Merry Christmas, Please Don't Call", "Bleachers"), mk("random1", "Random Outlier", "Random Band"), mk("aboutyou", "About You", "The 1975")],
+    ],
+    upNextPrimary: [mk("aboutyou", "About You", "The 1975"), mk("stuck", "Stuck", "LANY")],
+    anchorRadios: [],
+    similarArtists: [{ name: "LANY" }],
+    excludeTitleKeys: [trackDedupKey("the cure", "Olivia Rodrigo")],
+    limit: 5,
+  });
+
+  assert.equal(ranked[0]?.sourceId, "aboutyou");
+  assert.equal(ranked.some((t) => t.sourceId === "cureAlt"), false);
+  assert.equal(ranked.slice(0, 2).some((t) => t.sourceId === "xmas1"), false);
+  assert.equal(ranked.slice(0, 2).some((t) => t.sourceId === "random1"), false);
+});
+
+test("parsePlaylistSourceUrl recognizes Spotify and YouTube Music playlist URLs and IDs", async () => {
+  const { parsePlaylistSourceUrl } = await import("./playlist-import.ts");
+  assert.deepEqual(
+    parsePlaylistSourceUrl("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc123"),
+    { kind: "spotify", id: "37i9dQZF1DXcBWIGoYBM5M" },
+  );
+  assert.deepEqual(
+    parsePlaylistSourceUrl("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"),
+    { kind: "spotify", id: "37i9dQZF1DXcBWIGoYBM5M" },
+  );
+  assert.deepEqual(
+    parsePlaylistSourceUrl("https://music.youtube.com/playlist?list=PL1234567890abcdef"),
+    { kind: "youtube", id: "PL1234567890abcdef" },
+  );
+  assert.deepEqual(
+    parsePlaylistSourceUrl("VLPL1234567890abcdef"),
+    { kind: "youtube", id: "PL1234567890abcdef" },
+  );
+  assert.equal(parsePlaylistSourceUrl("https://example.com/not-a-playlist"), null);
+});
+
+test("parsePlaylistFileContent parses Exportify CSV, M3U, JSON, and plain text tracklists", async () => {
+  const { parsePlaylistFileContent } = await import("./playlist-import.ts");
+
+  const csv = [
+    '"Track Name","Artist Name(s)","Duration (ms)"',
+    '"Backburner","NIKI","236400"',
+    '"About You","The 1975","326000"',
+  ].join("\n");
+  const csvParsed = parsePlaylistFileContent(csv, "late_night_vibes.csv");
+  assert.equal(csvParsed?.name, "late night vibes");
+  assert.equal(csvParsed?.entries.length, 2);
+  assert.equal(csvParsed?.entries[0]?.title, "Backburner");
+  assert.equal(csvParsed?.entries[0]?.artist, "NIKI");
+  assert.equal(csvParsed?.entries[0]?.durationSec, 236);
+
+  const m3u = "#EXTM3U\n#PLAYLIST:Chill Drive\n#EXTINF:202,Lewis Capaldi - Someone You Loved\nfile.mp3";
+  const m3uParsed = parsePlaylistFileContent(m3u);
+  assert.equal(m3uParsed?.name, "Chill Drive");
+  assert.equal(m3uParsed?.entries[0]?.title, "Someone You Loved");
+  assert.equal(m3uParsed?.entries[0]?.artist, "Lewis Capaldi");
+  assert.equal(m3uParsed?.entries[0]?.durationSec, 202);
+
+  const txt = "1. NIKI - Oceans & Engines\n2. Daniel Caesar - Who Knows";
+  const txtParsed = parsePlaylistFileContent(txt);
+  assert.equal(txtParsed?.entries.length, 2);
+  assert.equal(txtParsed?.entries[0]?.artist, "NIKI");
+  assert.equal(txtParsed?.entries[0]?.title, "Oceans & Engines");
+});
+
+test("pickBestImportedTrackMatch prefers exact studio match over remix or cover", async () => {
+  const { pickBestImportedTrackMatch } = await import("./playlist-import.ts");
+  const mk = (id: string, title: string, artist: string, durationSec: number): Track => ({
+    id: `ytmusic:${id}`,
+    sourceType: "ytmusic",
+    sourceId: id,
+    title,
+    artist,
+    durationSec,
+    thumbnailUrl: "",
+  });
+
+  const match = pickBestImportedTrackMatch(
+    [
+      mk("remix1", "Backburner (DJ Koplo Remix)", "NIKI", 260),
+      mk("studio1", "Backburner", "NIKI", 236),
+      mk("cover1", "Backburner (Piano Cover)", "Random Pianist", 230),
+    ],
+    { title: "Backburner", artist: "NIKI", durationSec: 236 },
+  );
+  assert.equal(match?.sourceId, "studio1");
+});

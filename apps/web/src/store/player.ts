@@ -108,6 +108,7 @@ interface PlayerState {
   moveQueueItem: (fromIndex: number, toIndex: number) => void;
   clearUpcomingQueue: () => void;
   appendRadioTracks: (seedTrackId: string, tracks: Track[]) => void;
+  pruneUpcomingTracks: (trackIds: string[]) => void;
   togglePlay: () => void;
   setPlaying: (playing: boolean) => void;
   setLoading: (loading: boolean) => void;
@@ -127,6 +128,7 @@ interface PlayerState {
   setAccountModalOpen: (open: boolean) => void;
   toggleLike: (track: Track) => void;
   createPlaylist: (name: string) => string;
+  importPlaylist: (name: string, tracks: Track[], coverUrl?: string) => string;
   updatePlaylist: (id: string, patch: { name?: string; coverUrl?: string | null }) => void;
   deletePlaylist: (id: string) => void;
   addTrackToPlaylist: (playlistId: string, track: Track) => void;
@@ -551,6 +553,16 @@ export const usePlayerStore = create<PlayerState>()(
           return { queue: [...s.queue, ...additions] };
         }),
 
+      pruneUpcomingTracks: (trackIds) =>
+        set((s) => {
+          if (s.queueIndex < 0 || trackIds.length === 0) return s;
+          const drop = new Set(trackIds);
+          const head = s.queue.slice(0, s.queueIndex + 1);
+          const tail = s.queue.slice(s.queueIndex + 1).filter((t) => !drop.has(t.id));
+          if (tail.length === s.queue.length - head.length) return s;
+          return { queue: [...head, ...tail] };
+        }),
+
       togglePlay: () => {
         if (!get().currentTrack) return;
         set((s) => ({ isPlaying: !s.isPlaying, error: s.isPlaying ? s.error : null }));
@@ -666,6 +678,34 @@ export const usePlayerStore = create<PlayerState>()(
         set((s) => ({
           playlists: [
             { id, name: trimmed || "Untitled playlist", tracks: [], createdAt: now, updatedAt: now },
+            ...s.playlists,
+          ],
+        }));
+        return id;
+      },
+
+      importPlaylist: (name, rawTracks, coverUrl) => {
+        const trimmed = name.trim();
+        const id = makePlaylistId();
+        const now = Date.now();
+        const seen = new Set<string>();
+        const tracks: Track[] = [];
+        for (const raw of rawTracks) {
+          const normalized = normalizeTrack(raw);
+          if (!normalized.sourceId || seen.has(normalized.id)) continue;
+          seen.add(normalized.id);
+          tracks.push(normalized);
+        }
+        set((s) => ({
+          playlists: [
+            {
+              id,
+              name: trimmed || "Imported playlist",
+              ...(coverUrl?.trim() ? { coverUrl: coverUrl.trim() } : {}),
+              tracks,
+              createdAt: now,
+              updatedAt: now,
+            },
             ...s.playlists,
           ],
         }));

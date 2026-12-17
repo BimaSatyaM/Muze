@@ -22,11 +22,16 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
 use tokio::sync::oneshot;
 
+mod taskbar;
+
 const HEAD_BYTES: usize = 262_144;
 const STREAM_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
+const ADAPTIVE_STREAM_CHUNK_BYTES: u64 = 512 * 1024;
 const STREAM_TTL: Duration = Duration::from_secs(10 * 60);
 const STREAM_CACHE_MAX: usize = 50;
 const HEAD_CACHE_MAX: usize = 12;
+// Bypass WebView2 DXVA/D3D11 hardware video decode so 360x360 MP4 streams cannot hang Intel WDDM drivers
+const WEBVIEW_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,D3D11VideoDecoder --disable-accelerated-video-decode --disable-accelerated-video-encode --autoplay-policy=no-user-gesture-required";
 const DISCORD_CLIENT_ID: &str = "1580609963846410381";
 const DISCORD_MUZE_LOGO_URL: &str =
     "https://cdn.discordapp.com/app-icons/1580609963846410381/19ba50be18c88e73173a686ca5d41762.png?size=256";
@@ -73,11 +78,15 @@ struct GatewayState {
 #[serde(rename_all = "camelCase")]
 struct DiscordPresencePayload {
     active: bool,
+    #[serde(default)]
+    paused: bool,
     title: Option<String>,
     artist: Option<String>,
     album: Option<String>,
     thumbnail_url: Option<String>,
     source_id: Option<String>,
+    position_sec: Option<u64>,
+    duration_sec: Option<u64>,
     start_timestamp: Option<u64>,
     end_timestamp: Option<u64>,
 }
@@ -217,6 +226,43 @@ fn connect_discord_pipe() -> Option<DiscordPipe> {
     None
 }
 
+fn format_discord_clock(sec: u64) -> String {
+    if sec >= 3600 {
+        format!("{}:{:02}:{:02}", sec / 3600, (sec % 3600) / 60, sec % 60)
+    } else {
+        format!("{}:{:02}", sec / 60, sec % 60)
+    }
+}
+
+fn format_discord_artist(
+    raw: &str,
+    paused: bool,
+    position_sec: Option<u64>,
+    duration_sec: Option<u64>,
+) -> String {
+    let trimmed = raw.trim();
+    let base = if trimmed.is_empty() { "Unknown artist" } else { trimmed };
+    if !paused {
+        return clamp_discord_str(base, "Unknown artist");
+    }
+    let suffix = match (position_sec, duration_sec.filter(|&d| d > 0)) {
+        (Some(pos), Some(dur)) => format!(
+            " \u{00B7} Paused ({} / {})",
+            format_discord_clock(pos.min(dur)),
+            format_discord_clock(dur)
+        ),
+        (Some(pos), None) => format!(" \u{00B7} Paused ({})", format_discord_clock(pos)),
+        _ => " \u{00B7} Paused".to_string(),
+    };
+    let max_base = 120usize.saturating_sub(suffix.chars().count());
+    if base.chars().count() > max_base {
+        let prefix: String = base.chars().take(max_base.saturating_sub(3)).collect();
+        format!("{prefix}...{suffix}")
+    } else {
+        format!("{base}{suffix}")
+    }
+}
+
 fn build_discord_activity_cmd(payload: &DiscordPresencePayload, nonce: u64) -> serde_json::Value {
     let pid = std::process::id();
     if !payload.active {
@@ -230,13 +276,48 @@ fn build_discord_activity_cmd(payload: &DiscordPresencePayload, nonce: u64) -> s
         });
     }
 
+    let clean_sid = payload
+        .source_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 24 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+
+    let has_track = payload
+        .title
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || clean_sid.is_some();
+
+    if !has_track {
+        return serde_json::json!({
+            "cmd": "SET_ACTIVITY",
+            "args": {
+                "pid": pid,
+                "activity": {
+                    "name": "Muze \u{266B}",
+                    "type": 2,
+                    "status_display_type": 0,
+                    "details": "Exploring music",
+                    "state": "Idle",
+                    "assets": {
+                        "large_image": DISCORD_MUZE_LOGO_URL,
+                        "large_text": "Muze",
+                    },
+                },
+            },
+            "nonce": format!("muze-{nonce}"),
+        });
+    }
+
     let details = clamp_discord_str(
         payload.title.as_deref().unwrap_or(""),
         "Listening on Muze",
     );
-    let state = clamp_discord_str(
+    let state = format_discord_artist(
         payload.artist.as_deref().unwrap_or(""),
-        "Unknown artist",
+        payload.paused,
+        payload.position_sec,
+        payload.duration_sec,
     );
     let large_text = clamp_discord_str(
         payload
@@ -246,12 +327,6 @@ fn build_discord_activity_cmd(payload: &DiscordPresencePayload, nonce: u64) -> s
             .unwrap_or("Muze"),
         "Muze",
     );
-
-    let clean_sid = payload
-        .source_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 24 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
 
     let large_image = payload
         .thumbnail_url
@@ -268,12 +343,14 @@ fn build_discord_activity_cmd(payload: &DiscordPresencePayload, nonce: u64) -> s
     activity.insert("details".to_string(), serde_json::json!(details));
     activity.insert("state".to_string(), serde_json::json!(state));
 
-    if let (Some(start), Some(end)) = (payload.start_timestamp, payload.end_timestamp) {
-        if end > start {
-            activity.insert(
-                "timestamps".to_string(),
-                serde_json::json!({ "start": start, "end": end }),
-            );
+    if !payload.paused {
+        if let (Some(start), Some(end)) = (payload.start_timestamp, payload.end_timestamp) {
+            if end > start {
+                activity.insert(
+                    "timestamps".to_string(),
+                    serde_json::json!({ "start": start, "end": end }),
+                );
+            }
         }
     }
 
@@ -285,7 +362,10 @@ fn build_discord_activity_cmd(payload: &DiscordPresencePayload, nonce: u64) -> s
             "small_image".to_string(),
             serde_json::json!(DISCORD_MUZE_LOGO_URL),
         );
-        assets.insert("small_text".to_string(), serde_json::json!("Muze"));
+        assets.insert(
+            "small_text".to_string(),
+            serde_json::json!(if payload.paused { "Paused" } else { "Muze" }),
+        );
     } else {
         assets.insert(
             "large_image".to_string(),
@@ -510,6 +590,7 @@ impl GatewayState {
         let proxy_client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::limited(5))
             .connect_timeout(Duration::from_secs(10))
+            .pool_idle_timeout(Duration::from_secs(30))
             .timeout(Duration::from_secs(30))
             .build()
             .expect("build proxy client");
@@ -518,6 +599,7 @@ impl GatewayState {
             .no_gzip()
             .redirect(reqwest::redirect::Policy::limited(5))
             .connect_timeout(Duration::from_secs(10))
+            .pool_idle_timeout(Duration::from_secs(30))
             .build()
             .expect("build stream client");
 
@@ -1046,11 +1128,18 @@ async fn stream_track_handler(
         }
     }
 
-    let range_header_to_send = if let Some((start, end_opt)) = parsed_range {
-        let bounded_end = end_opt.unwrap_or(start + STREAM_CHUNK_BYTES - 1);
-        Some(format!("bytes={start}-{bounded_end}"))
-    } else {
-        raw_range.map(|s| s.to_string())
+    let build_range_header = |audio_only: bool| -> Option<String> {
+        if let Some((start, end_opt)) = parsed_range {
+            let chunk = if audio_only {
+                ADAPTIVE_STREAM_CHUNK_BYTES
+            } else {
+                STREAM_CHUNK_BYTES
+            };
+            let bounded_end = end_opt.unwrap_or(start + chunk - 1);
+            Some(format!("bytes={start}-{bounded_end}"))
+        } else {
+            raw_range.map(|s| s.to_string())
+        }
     };
 
     let mut entry = match resolve_stream_entry(
@@ -1083,13 +1172,14 @@ async fn stream_track_handler(
         }
     };
 
-    let mut upstream = match send_upstream(entry.url.clone(), range_header_to_send.clone()).await {
-        Ok(resp) => resp,
-        Err(err) => {
-            remove_entry(&mut state.streams.lock().unwrap(), &cache_key);
-            return json_error(StatusCode::BAD_GATEWAY, &format!("Stream fetch failed: {err}"));
-        }
-    };
+    let mut upstream =
+        match send_upstream(entry.url.clone(), build_range_header(entry.audio_only)).await {
+            Ok(resp) => resp,
+            Err(err) => {
+                remove_entry(&mut state.streams.lock().unwrap(), &cache_key);
+                return json_error(StatusCode::BAD_GATEWAY, &format!("Stream fetch failed: {err}"));
+            }
+        };
 
     if upstream.status() == reqwest::StatusCode::FORBIDDEN
         || upstream.status() == reqwest::StatusCode::GONE
@@ -1112,13 +1202,17 @@ async fn stream_track_handler(
             Err(err) => return json_error(StatusCode::BAD_GATEWAY, &err),
         };
 
-        upstream = match send_upstream(entry.url.clone(), range_header_to_send).await {
-            Ok(resp) => resp,
-            Err(err) => {
-                remove_entry(&mut state.streams.lock().unwrap(), &cache_key);
-                return json_error(StatusCode::BAD_GATEWAY, &format!("Stream retry failed: {err}"));
-            }
-        };
+        upstream =
+            match send_upstream(entry.url.clone(), build_range_header(entry.audio_only)).await {
+                Ok(resp) => resp,
+                Err(err) => {
+                    remove_entry(&mut state.streams.lock().unwrap(), &cache_key);
+                    return json_error(
+                        StatusCode::BAD_GATEWAY,
+                        &format!("Stream retry failed: {err}"),
+                    );
+                }
+            };
     }
 
     if !upstream.status().is_success() && upstream.status() != reqwest::StatusCode::PARTIAL_CONTENT
@@ -1292,7 +1386,8 @@ async fn ytm_login_handler(
             .min_inner_size(420.0, 560.0)
             .decorations(true)
             .center()
-            .focused(true);
+            .focused(true)
+            .additional_browser_args(WEBVIEW_BROWSER_ARGS);
 
             let Ok(login_win) = builder.build() else {
                 return;
@@ -1394,6 +1489,11 @@ async fn ytm_logout_handler(
     Json(serde_json::json!({ "ok": true, "signedIn": false })).into_response()
 }
 
+#[derive(Deserialize)]
+struct TaskbarStatePayload {
+    playing: bool,
+}
+
 async fn discord_presence_handler(
     State(state): State<Arc<GatewayState>>,
     headers: HeaderMap,
@@ -1403,6 +1503,21 @@ async fn discord_presence_handler(
         return json_error(StatusCode::FORBIDDEN, "Untrusted request origin");
     }
     state.discord.update(payload);
+    Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+async fn taskbar_state_handler(
+    State(state): State<Arc<GatewayState>>,
+    headers: HeaderMap,
+    Json(payload): Json<TaskbarStatePayload>,
+) -> Response {
+    if !is_trusted_muze_origin(&headers) {
+        return json_error(StatusCode::FORBIDDEN, "Untrusted request origin");
+    }
+    let handle = state.app_handle.lock().unwrap().clone();
+    if let Some(app) = handle {
+        taskbar::update_playing_state(&app, payload.playing);
+    }
     Json(serde_json::json!({ "ok": true })).into_response()
 }
 
@@ -1446,6 +1561,10 @@ fn spawn_gateway_server(std_listener: StdTcpListener, state: Arc<GatewayState>) 
                     .route(
                         "/__muze_discord/presence",
                         post(discord_presence_handler).options(options_ok),
+                    )
+                    .route(
+                        "/__muze_taskbar/state",
+                        post(taskbar_state_handler).options(options_ok),
                     )
                     .route(
                         "/api/tracks/{id}/stream",
@@ -1593,21 +1712,23 @@ pub fn run() {
 
             let mut win_builder = WebviewWindowBuilder::new(app, "main", url)
                 .title("Muze")
-                .inner_size(1440.0, 900.0)
+                .inner_size(1180.0, 720.0)
                 .min_inner_size(1080.0, 680.0)
                 .decorations(false)
                 .shadow(true)
                 .center()
                 .background_color(Color(6, 13, 21, 255))
+                .additional_browser_args(WEBVIEW_BROWSER_ARGS)
                 .initialization_script(&init_script);
 
             if let Some(icon) = app.default_window_icon().cloned() {
                 win_builder = win_builder.icon(icon)?;
             }
 
-            win_builder.build()?;
+            let main_win = win_builder.build()?;
 
             let handle = app.handle();
+            taskbar::setup_taskbar_controls(&main_win, handle);
             let _ = setup_tray(handle);
             setup_media_shortcuts(handle);
             Ok(())
@@ -1632,4 +1753,111 @@ pub fn run() {
         .expect("error while building Muze desktop application");
 
     app.run(|_app_handle, _event| {});
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webview_args_isolate_dxva_without_dropping_wry_defaults() {
+        assert_eq!(WEBVIEW_BROWSER_ARGS.matches("--disable-features=").count(), 1);
+        for required in [
+            "msWebOOUI",
+            "msPdfOOUI",
+            "msSmartScreenProtection",
+            "D3D11VideoDecoder",
+            "--disable-accelerated-video-decode",
+            "--disable-accelerated-video-encode",
+            "--autoplay-policy=no-user-gesture-required",
+        ] {
+            assert!(WEBVIEW_BROWSER_ARGS.contains(required), "missing {required}");
+        }
+        assert!(ADAPTIVE_STREAM_CHUNK_BYTES <= 512 * 1024);
+    }
+
+    #[test]
+    fn discord_activity_keeps_presence_when_paused_and_idle() {
+        let playing = build_discord_activity_cmd(
+            &DiscordPresencePayload {
+                active: true,
+                paused: false,
+                title: Some("Backburner".to_string()),
+                artist: Some("NIKI".to_string()),
+                album: Some("Nicole".to_string()),
+                thumbnail_url: Some("https://i.ytimg.com/vi/abc123/hqdefault.jpg".to_string()),
+                source_id: Some("abc123".to_string()),
+                position_sec: None,
+                duration_sec: None,
+                start_timestamp: Some(100),
+                end_timestamp: Some(337),
+            },
+            1,
+        );
+        assert_eq!(playing["args"]["activity"]["state"], "NIKI");
+        assert_eq!(playing["args"]["activity"]["timestamps"]["start"], 100);
+        assert_eq!(playing["args"]["activity"]["assets"]["small_text"], "Muze");
+
+        let paused = build_discord_activity_cmd(
+            &DiscordPresencePayload {
+                active: true,
+                paused: true,
+                title: Some("Backburner".to_string()),
+                artist: Some("NIKI".to_string()),
+                album: Some("Nicole".to_string()),
+                thumbnail_url: Some("https://i.ytimg.com/vi/abc123/hqdefault.jpg".to_string()),
+                source_id: Some("abc123".to_string()),
+                position_sec: Some(86),
+                duration_sec: Some(237),
+                start_timestamp: Some(100),
+                end_timestamp: Some(337),
+            },
+            2,
+        );
+        assert_eq!(paused["args"]["activity"]["details"], "Backburner");
+        assert_eq!(
+            paused["args"]["activity"]["state"],
+            "NIKI \u{00B7} Paused (1:26 / 3:57)"
+        );
+        assert!(paused["args"]["activity"].get("timestamps").is_none());
+        assert_eq!(paused["args"]["activity"]["assets"]["small_text"], "Paused");
+
+        let idle = build_discord_activity_cmd(
+            &DiscordPresencePayload {
+                active: true,
+                paused: true,
+                title: None,
+                artist: None,
+                album: None,
+                thumbnail_url: None,
+                source_id: None,
+                position_sec: None,
+                duration_sec: None,
+                start_timestamp: None,
+                end_timestamp: None,
+            },
+            3,
+        );
+        assert_eq!(idle["args"]["activity"]["details"], "Exploring music");
+        assert_eq!(idle["args"]["activity"]["state"], "Idle");
+        assert_eq!(idle["args"]["activity"]["status_display_type"], 0);
+
+        let disabled = build_discord_activity_cmd(
+            &DiscordPresencePayload {
+                active: false,
+                paused: false,
+                title: None,
+                artist: None,
+                album: None,
+                thumbnail_url: None,
+                source_id: None,
+                position_sec: None,
+                duration_sec: None,
+                start_timestamp: None,
+                end_timestamp: None,
+            },
+            4,
+        );
+        assert!(disabled["args"]["activity"].is_null());
+    }
 }

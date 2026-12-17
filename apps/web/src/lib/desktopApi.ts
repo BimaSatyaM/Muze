@@ -4,11 +4,14 @@ import {
   type ArtistDetail,
   type AudioQuality,
   type HomeFeedData,
+  type ImportedTrackSeed,
+  type InspectPlaylistImportResult,
   type LyricsData,
   type ProfileDetail,
   type RemotePlaylistDetail,
   type SearchResults,
   type SearchSuggestions,
+  type SmartRadioOptions,
   type Track,
   type TrackDetails,
   type TrackMusicVideo,
@@ -30,12 +33,15 @@ import {
   getProfileDetail,
   getRemotePlaylist,
   getSearchSuggestions,
+  getSmartTrackRadio,
   getTrackDetails,
   getTrackRadio,
   getYtMusicAccountProfile,
+  inspectPlaylistImportUrl,
   isYtMusicAuthenticated,
   resetInnertubeSession,
   resolveAudioStream,
+  resolveImportedTrack,
   resolveVideoStream,
   searchCatalog,
   setYtMusicCookie,
@@ -198,7 +204,9 @@ async function resolveDesktopStreamSource(
   }
 
   const resolver =
-    kind === "video" ? resolveVideoStream(videoId) : resolveAudioStream(videoId, quality);
+    kind === "video"
+      ? resolveVideoStream(videoId)
+      : resolveAudioStream(videoId, quality, !forceRefresh);
 
   const job = resolver
     .then((source) => {
@@ -560,6 +568,20 @@ export async function desktopGetRemotePlaylist(id: string): Promise<RemotePlayli
   return playlist;
 }
 
+export async function desktopInspectPlaylistImportUrl(
+  rawUrl: string,
+): Promise<InspectPlaylistImportResult> {
+  return inspectPlaylistImportUrl(rawUrl);
+}
+
+export async function desktopResolveImportedTrack(seed: ImportedTrackSeed): Promise<Track | null> {
+  try {
+    return await resolveImportedTrack(seed);
+  } catch {
+    return null;
+  }
+}
+
 export async function desktopGetTrackDetails(track: Track): Promise<TrackDetails> {
   const artist = track.artist.trim();
   const artistId = track.artistId?.trim() || undefined;
@@ -569,10 +591,24 @@ export async function desktopGetTrackDetails(track: Track): Promise<TrackDetails
   );
 }
 
-export async function desktopGetTrackRadio(sourceId: string): Promise<Track[]> {
+export async function desktopGetTrackRadio(
+  sourceId: string,
+  options?: SmartRadioOptions,
+): Promise<Track[]> {
   try {
-    return await cachedAsync(radioCache, sourceId, DETAILS_TTL_MS, 40, () =>
-      getTrackRadio(sourceId),
+    const hasSessionContext = Boolean(
+      options &&
+        ((options.anchorIds && options.anchorIds.length > 0) ||
+          (options.excludeIds && options.excludeIds.length > 0) ||
+          (options.excludeTitleKeys && options.excludeTitleKeys.length > 0) ||
+          (options.skippedArtists && options.skippedArtists.length > 0)),
+    );
+    if (hasSessionContext) {
+      return await getSmartTrackRadio(sourceId, options);
+    }
+    const cacheKey = `${sourceId}::${options?.seedTrack?.title ?? ""}`;
+    return await cachedAsync(radioCache, cacheKey, DETAILS_TTL_MS, 40, () =>
+      getSmartTrackRadio(sourceId, options),
     );
   } catch {
     return [];

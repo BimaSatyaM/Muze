@@ -2,6 +2,7 @@ import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "rea
 import { Link, useSearchParams } from "react-router";
 import type { Track } from "@muze/core";
 import { CameraIcon, CloseIcon, HeartIcon, PauseIcon, PlayIcon, ShuffleIcon } from "../components/Icons.tsx";
+import { ImportPlaylistModal } from "../components/ImportPlaylistModal.tsx";
 import { PlaylistCover } from "../components/PlaylistCover.tsx";
 import { TrackRow } from "../components/TrackRow.tsx";
 import { handleCoverError } from "../lib/cover.ts";
@@ -65,6 +66,7 @@ export function LibraryPage() {
   const removeTrackFromPlaylist = usePlayerStore((s) => s.removeTrackFromPlaylist);
 
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [newName, setNewName] = useState("");
   const [editing, setEditing] = useState(false);
   const [editName, setEditName] = useState("");
@@ -377,13 +379,25 @@ export function LibraryPage() {
       <header className="flex flex-col gap-4">
         <div className="flex items-baseline justify-between gap-4">
           <h1 className="text-[28px] font-bold tracking-[-0.02em]">Library</h1>
-          <button
-            type="button"
-            onClick={() => setCreating((v) => !v)}
-            className="text-sm font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
-          >
-            {creating ? "Cancel" : "+ New playlist"}
-          </button>
+          <div className="flex items-center gap-5">
+            <button
+              type="button"
+              onClick={() => {
+                setCreating(false);
+                setImporting(true);
+              }}
+              className="text-sm font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--primary)]"
+            >
+              Import playlist
+            </button>
+            <button
+              type="button"
+              onClick={() => setCreating((v) => !v)}
+              className="text-sm font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+            >
+              {creating ? "Cancel" : "+ New playlist"}
+            </button>
+          </div>
         </div>
 
         {creating && (
@@ -599,6 +613,15 @@ export function LibraryPage() {
           )}
         </section>
       )}
+
+      <ImportPlaylistModal
+        open={importing}
+        onClose={() => setImporting(false)}
+        onImported={(playlistId) => {
+          setImporting(false);
+          setSearchParams({ playlist: playlistId });
+        }}
+      />
     </div>
   );
 }

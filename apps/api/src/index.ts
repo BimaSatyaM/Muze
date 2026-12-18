@@ -37,6 +37,7 @@ import {
   type AudioQuality,
   type HomeFeedData,
   type RemotePlaylistDetail,
+  type SmartRadioOptions,
   type Track,
   type TrackMusicVideo,
 } from "@muze/core";
@@ -736,6 +737,11 @@ app.post("/api/tracks/:id/radio", async (c) => {
     excludeIds?: unknown;
     excludeTitleKeys?: unknown;
     skippedArtists?: unknown;
+    tasteProfile?: {
+      artistWeights?: unknown;
+      favoriteTrackIds?: unknown;
+      playlistClusters?: unknown;
+    };
     limit?: unknown;
   };
   const cleanIdList = (val: unknown, max: number) =>
@@ -760,7 +766,7 @@ app.post("/api/tracks/:id/radio", async (c) => {
   const limit =
     typeof body.limit === "number" && Number.isFinite(body.limit)
       ? Math.max(5, Math.min(35, Math.round(body.limit)))
-      : 22;
+      : 10;
   const seedTrack =
     body.seedTrack && typeof body.seedTrack.title === "string" && typeof body.seedTrack.artist === "string"
       ? {
@@ -772,11 +778,56 @@ app.post("/api/tracks/:id/radio", async (c) => {
         }
       : undefined;
 
+  let tasteProfile: SmartRadioOptions["tasteProfile"];
+  if (body.tasteProfile && typeof body.tasteProfile === "object") {
+    const artistWeights: Record<string, number> = {};
+    if (body.tasteProfile.artistWeights && typeof body.tasteProfile.artistWeights === "object") {
+      let count = 0;
+      for (const [k, v] of Object.entries(body.tasteProfile.artistWeights as Record<string, unknown>)) {
+        if (count >= 60) break;
+        if (typeof k === "string" && k.trim() && typeof v === "number" && Number.isFinite(v) && v > 0) {
+          artistWeights[k.trim().slice(0, 80)] = Math.min(1, v);
+          count += 1;
+        }
+      }
+    }
+    const favoriteTrackIds = cleanIdList(body.tasteProfile.favoriteTrackIds, 120);
+    const playlistClusters = Array.isArray(body.tasteProfile.playlistClusters)
+      ? body.tasteProfile.playlistClusters
+          .slice(0, 12)
+          .map((raw) => {
+            if (!raw || typeof raw !== "object") return null;
+            const entry = raw as { name?: unknown; artistKeys?: unknown; trackIds?: unknown };
+            const artistKeys = cleanStrList(entry.artistKeys, 40);
+            const trackIds = cleanIdList(entry.trackIds, 40);
+            if (artistKeys.length === 0 && trackIds.length === 0) return null;
+            return {
+              name: typeof entry.name === "string" ? entry.name.trim().slice(0, 60) : "",
+              artistKeys,
+              trackIds,
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null)
+      : [];
+    if (
+      Object.keys(artistWeights).length > 0 ||
+      favoriteTrackIds.length > 0 ||
+      playlistClusters.length > 0
+    ) {
+      tasteProfile = {
+        artistWeights,
+        ...(favoriteTrackIds.length > 0 ? { favoriteTrackIds } : {}),
+        ...(playlistClusters.length > 0 ? { playlistClusters } : {}),
+      };
+    }
+  }
+
   const isSimpleRequest =
     anchorIds.length === 0 &&
     excludeIds.length === 0 &&
     excludeTitleKeys.length === 0 &&
-    skippedArtists.length === 0;
+    skippedArtists.length === 0 &&
+    !tasteProfile;
   try {
     const tracks = isSimpleRequest
       ? await cachedAsync(radioCache, `${videoId}::${seedTrack?.title ?? ""}`, DETAILS_TTL_MS, 40, () =>
@@ -789,6 +840,7 @@ app.post("/api/tracks/:id/radio", async (c) => {
           excludeIds,
           excludeTitleKeys,
           skippedArtists,
+          tasteProfile,
           limit,
         });
     return c.json({ tracks });

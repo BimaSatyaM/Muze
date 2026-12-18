@@ -783,3 +783,13 @@ export function normalizeYtMusicCookie(raw: string | null | undefined): string |
 export function hasYtMusicAuthCookie(raw: string | null | undefined): boolean {
   return normalizeYtMusicCookie(raw) !== null;
 }
+
+// Map linear 0..1 UI slider to a 50 dB logarithmic gain curve so low slider levels stay genuinely quiet
+const VOLUME_DYNAMIC_RANGE = 316.22776601683796;
+
+export function toPerceptualVolume(slider: number): number {
+  const clamped = Number.isFinite(slider) ? Math.min(1, Math.max(0, slider)) : 0;
+  if (clamped <= 0) return 0;
+  if (clamped >= 1) return 1;
+  return (Math.pow(VOLUME_DYNAMIC_RANGE, clamped) - 1) / (VOLUME_DYNAMIC_RANGE - 1);
+}

@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { formatTime, type RemotePlaylistSummary, type Track } from "@muze/core";
+import { buildRadioTasteProfile, formatTime, type RemotePlaylistSummary, type Track } from "@muze/core";
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -23,6 +23,7 @@ import {
   getTrackRadio,
   prepareTrack,
 } from "../lib/api.ts";
+import { audioEngine } from "../lib/audio.ts";
 import { handleCoverError } from "../lib/cover.ts";
 import {
   usePlayerStore,
@@ -383,14 +384,25 @@ export function HomePage() {
     if (busyMixId === seedTrack.sourceId) return;
     setBusyMixId(seedTrack.sourceId);
     try {
+      const store = usePlayerStore.getState();
+      const tasteProfile = buildRadioTasteProfile({
+        likedTracks: store.likedTracks,
+        playlists: store.playlists,
+        recentlyPlayed: store.recentlyPlayed,
+        trackPlayCounts: store.trackPlayCounts,
+        artistPlayCounts: store.artistPlayCounts,
+      });
       const radio = await getTrackRadio(seedTrack.sourceId, {
         seedTrack: {
           title: seedTrack.title,
           artist: seedTrack.artist,
           durationSec: seedTrack.durationSec,
         },
+        tasteProfile,
+        limit: 12,
       });
-      const list = radio.length > 0 ? [seedTrack, ...radio.filter((t) => t.id !== seedTrack.id)] : [seedTrack];
+      const additions = radio.filter((t) => t.id !== seedTrack.id);
+      const list = additions.length > 0 ? [seedTrack, ...additions] : [seedTrack];
       playQueue(list, {
         context: {
           name: mixName,
@@ -398,6 +410,7 @@ export function HomePage() {
           thumbnailUrl: seedTrack.thumbnailUrl,
         },
       });
+      audioEngine.markRadioMixTracks(seedTrack, additions);
     } finally {
       setBusyMixId((prev) => (prev === seedTrack.sourceId ? null : prev));
     }

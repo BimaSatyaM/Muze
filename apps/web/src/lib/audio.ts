@@ -1,4 +1,11 @@
-import { primaryArtistKey, trackDedupKey, upgradeThumbnailUrl, type Track } from "@muze/core";
+import {
+  buildRadioTasteProfile,
+  primaryArtistKey,
+  toPerceptualVolume,
+  trackDedupKey,
+  upgradeThumbnailUrl,
+  type Track,
+} from "@muze/core";
 import {
   getStreamUrl,
   getTrackRadio,
@@ -84,7 +91,7 @@ class AudioEngine {
 
   constructor() {
     this.audio.preload = "auto";
-    this.audio.volume = usePlayerStore.getState().volume;
+    this.audio.volume = toPerceptualVolume(usePlayerStore.getState().volume);
     const { signal } = this.ac;
 
     this.audio.addEventListener(
@@ -260,7 +267,7 @@ class AudioEngine {
 
     this.unsubStore = usePlayerStore.subscribe((state, prev) => {
       if (state.volume !== prev.volume) {
-        this.audio.volume = state.volume;
+        this.audio.volume = toPerceptualVolume(state.volume);
       }
 
       if (state.currentTrack?.id !== prev.currentTrack?.id) {
@@ -489,6 +496,15 @@ class AudioEngine {
     this.loadAndPlay(track.sourceId, resumeSec, this.retryCount);
   }
 
+  markRadioMixTracks(rootTrack: Track, radioTracks: readonly Track[]): void {
+    this.sessionRootTrack = rootTrack;
+    for (const t of radioTracks) {
+      if (t.id !== rootTrack.id) {
+        this.radioAppendedIds.add(t.id);
+      }
+    }
+  }
+
   private resetRadioSession(rootTrack: Track | null): void {
     this.radioFetchEpoch += 1;
     this.radioSeedId = null;
@@ -536,7 +552,6 @@ class AudioEngine {
 
     const isQuickRadioSkip =
       !endedNaturally &&
-      prevPos > 0.5 &&
       prevPos < 25 &&
       (prevDur <= 0 || prevPos / prevDur < 0.35) &&
       this.radioAppendedIds.has(prevTrack.id);
@@ -569,14 +584,12 @@ class AudioEngine {
     if (this.radioSeedId === track.id) return;
 
     const root = this.sessionRootTrack ?? track;
-    const anchorTracks = [
-      root,
-      ...this.sessionCompletedTracks.filter((t) => t.sourceId !== root.sourceId),
-    ];
-    const anchorIds = anchorTracks
-      .map((t) => t.sourceId)
-      .filter((id) => id && id !== track.sourceId)
-      .slice(0, 2);
+    // Anchor refills on the session root + completed tracks so radio never drifts away from the seed vibe
+    const completedAnchors = this.sessionCompletedTracks.filter(
+      (t) => t.sourceId !== root.sourceId,
+    );
+    const anchorTracks = [root, ...completedAnchors];
+    const anchorIds = completedAnchors.map((t) => t.sourceId).slice(0, 2);
     const anchorArtists = Array.from(
       new Set(anchorTracks.map((t) => t.artist).filter(Boolean)),
     ).slice(0, 5);
@@ -590,10 +603,17 @@ class AudioEngine {
       new Set(state.queue.map((t) => trackDedupKey(t.title, t.artist)).filter(Boolean)),
     ).slice(-100);
     const skippedArtists = Array.from(this.sessionSkippedArtists);
+    const tasteProfile = buildRadioTasteProfile({
+      likedTracks: state.likedTracks,
+      playlists: state.playlists,
+      recentlyPlayed: state.recentlyPlayed,
+      trackPlayCounts: state.trackPlayCounts,
+      artistPlayCounts: state.artistPlayCounts,
+    });
 
     this.radioSeedId = track.id;
     const epoch = this.radioFetchEpoch;
-    void getTrackRadio(track.sourceId, {
+    void getTrackRadio(root.sourceId, {
       seedTrack: {
         title: root.title,
         artist: root.artist,
@@ -604,7 +624,8 @@ class AudioEngine {
       excludeIds,
       excludeTitleKeys,
       skippedArtists,
-      limit: 22,
+      tasteProfile,
+      limit: 10,
     }).then((tracks) => {
       if (epoch !== this.radioFetchEpoch || tracks.length === 0) return;
       for (const t of tracks) {

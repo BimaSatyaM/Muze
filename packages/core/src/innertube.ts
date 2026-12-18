@@ -4,6 +4,7 @@ import {
   parseProfileSubtitle,
   parseYouTubeTrackCredits,
   pickOfficialMusicVideo,
+  primaryArtistKey,
   rankTasteRecommendations,
   selectAudioFormatByQuality,
   upgradeThumbnailUrl,
@@ -30,6 +31,8 @@ import {
 } from "./types.ts";
 import {
   rankSmartRadioCandidates,
+  scorePlaylistTitle,
+  type RadioPlaylistPool,
   type SmartRadioOptions,
 } from "./radio.ts";
 import {
@@ -180,6 +183,9 @@ interface TrackFallback {
 }
 
 function toTrack(item: RawItem, fallback?: TrackFallback): Track | null {
+  if (item.item_type && item.item_type !== "song" && item.item_type !== "video") {
+    return null;
+  }
   const sourceId = item.id ?? item.video_id;
   const title = textOf(item.title) || item.name || "";
   if (!sourceId || !title) return null;
@@ -993,14 +999,42 @@ export async function getTrackRadio(videoId: string, limit = 25): Promise<Track[
   return tracks;
 }
 
+interface RelatedPlaylistMeta {
+  id: string;
+  title: string;
+  subtitle?: string;
+}
+
 interface RelatedTrackBundle {
   songs: Track[];
-  playlistIds: string[];
+  playlists: RelatedPlaylistMeta[];
   similarArtists: Array<{ name: string; id?: string }>;
 }
 
+interface CachedRadioBase {
+  related: RelatedTrackBundle;
+  upNextPrimary: Track[];
+  searchedPlaylists: RelatedPlaylistMeta[];
+  expiresAt: number;
+}
+
+const RADIO_GRAPH_TTL_MS = 15 * 60 * 1000;
+const radioBaseCache = new Map<string, CachedRadioBase>();
+const artistTopTracksCache = new Map<string, { tracks: Track[]; expiresAt: number }>();
+const radioPlaylistTracksCache = new Map<string, { tracks: Track[]; expiresAt: number }>();
+
+function setSmallCache<V>(map: Map<string, V>, key: string, value: V, maxSize: number): void {
+  if (map.has(key)) map.delete(key);
+  while (map.size >= maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
 async function fetchRelatedTrackBundle(videoId: string): Promise<RelatedTrackBundle> {
-  const empty: RelatedTrackBundle = { songs: [], playlistIds: [], similarArtists: [] };
+  const empty: RelatedTrackBundle = { songs: [], playlists: [], similarArtists: [] };
   try {
     const yt = await getInnertube();
     const rel = (await yt.music.getRelated(videoId)) as {
@@ -1014,19 +1048,26 @@ async function fetchRelatedTrackBundle(videoId: string): Promise<RelatedTrackBun
 
     const songs: Track[] = [];
     const seenSongs = new Set<string>([videoId]);
-    const playlistIds: string[] = [];
+    const playlists: RelatedPlaylistMeta[] = [];
     const seenPlaylists = new Set<string>();
     const similarArtists: Array<{ name: string; id?: string }> = [];
     const seenArtists = new Set<string>();
 
     for (const sec of rel?.contents ?? []) {
       const heading = (textOf(sec.header?.title) || textOf(sec.title)).toLowerCase();
-      const items = sec.contents ?? [];
+      const items = Array.isArray(sec.contents) ? sec.contents : [];
       if (items.length === 0) continue;
 
       if (/other performance|cover|version/i.test(heading)) continue;
 
-      if (/artist/i.test(heading)) {
+      const firstType = items[0]?.item_type;
+      const isArtistShelf = /artist/i.test(heading) || firstType === "artist";
+      const isPlaylistShelf =
+        /playlist/i.test(heading) ||
+        firstType === "playlist" ||
+        Boolean(items[0]?.id && /^(VL|PL|RDCLAK)/.test(items[0].id));
+
+      if (isArtistShelf) {
         for (const item of items) {
           const name = (textOf(item.title) || item.name || "").trim();
           if (!name) continue;
@@ -1039,20 +1080,31 @@ async function fetchRelatedTrackBundle(videoId: string): Promise<RelatedTrackBun
         continue;
       }
 
-      if (/playlist/i.test(heading)) {
+      if (isPlaylistShelf) {
         for (const item of items) {
           const rawId = item.id?.trim();
           if (!rawId) continue;
           const cleanId = rawId.replace(/^VL/, "");
           if (!cleanId || seenPlaylists.has(cleanId)) continue;
           seenPlaylists.add(cleanId);
-          playlistIds.push(cleanId);
-          if (playlistIds.length >= 6) break;
+          const title = (textOf(item.title) || item.name || "").trim();
+          const subtitle = textOf(item.subtitle) || item.author?.name || undefined;
+          playlists.push({
+            id: cleanId,
+            title,
+            ...(subtitle ? { subtitle } : {}),
+          });
+          if (playlists.length >= 10) break;
         }
         continue;
       }
 
-      if (/you might also like|similar|related|song/i.test(heading) || songs.length === 0) {
+      if (
+        /you might also like|similar|related|song/i.test(heading) ||
+        firstType === "song" ||
+        firstType === "video" ||
+        songs.length === 0
+      ) {
         for (const item of items) {
           const track = toTrack(item);
           if (!track || seenSongs.has(track.sourceId)) continue;
@@ -1063,62 +1115,210 @@ async function fetchRelatedTrackBundle(videoId: string): Promise<RelatedTrackBun
       }
     }
 
-    return { songs, playlistIds, similarArtists };
+    return { songs, playlists, similarArtists };
   } catch {
     return empty;
   }
+}
+
+async function fetchArtistTopTracksLite(artistId: string, artistName: string): Promise<Track[]> {
+  if (!artistId) return [];
+  const now = Date.now();
+  const cached = artistTopTracksCache.get(artistId);
+  if (cached && cached.expiresAt > now) {
+    return cached.tracks;
+  }
+  try {
+    const yt = await getInnertube();
+    const art = (await yt.music.getArtist(artistId)) as {
+      sections?: Array<{ type?: string; contents?: RawItem[] }>;
+    };
+    const topShelf = (art.sections ?? []).find((s) => s.type === "MusicShelf");
+    const tracks: Track[] = [];
+    const seen = new Set<string>();
+    for (const item of Array.isArray(topShelf?.contents) ? topShelf.contents : []) {
+      const track = toTrack(item, { artist: artistName, artistId });
+      if (!track || seen.has(track.sourceId)) continue;
+      seen.add(track.sourceId);
+      tracks.push(track);
+      if (tracks.length >= 4) break;
+    }
+    setSmallCache(
+      artistTopTracksCache,
+      artistId,
+      { tracks, expiresAt: now + RADIO_GRAPH_TTL_MS * 2 },
+      50,
+    );
+    return tracks;
+  } catch {
+    return [];
+  }
+}
+
+async function searchSeedMoodPlaylists(
+  title: string,
+  artist: string,
+): Promise<RelatedPlaylistMeta[]> {
+  const baseTitle = extractBaseSongTitle(title) || title;
+  const mainArtist = artist.split(/[,&]/)[0]?.trim() || artist;
+  const query = `songs like ${baseTitle} ${mainArtist}`.trim();
+  if (!baseTitle) return [];
+  const baseTitleNorm = baseTitle.toLowerCase();
+  try {
+    const yt = await getInnertube();
+    const res = await yt.music.search(query, { type: "playlist" });
+    const out: RelatedPlaylistMeta[] = [];
+    const seen = new Set<string>();
+    for (const item of collectParsedSearchItems(res)) {
+      const pl = toRemotePlaylist(item);
+      if (!pl?.id) continue;
+      const cleanId = pl.id.replace(/^VL/, "");
+      if (!cleanId || seen.has(cleanId)) continue;
+      // Skip single-song mirror playlists titled identically to the seed track
+      const plNorm = pl.title.toLowerCase();
+      if (plNorm === baseTitleNorm || plNorm === `${mainArtist.toLowerCase()} - ${baseTitleNorm}`) {
+        continue;
+      }
+      seen.add(cleanId);
+      out.push({
+        id: cleanId,
+        title: pl.title,
+        ...(pl.subtitle ? { subtitle: pl.subtitle } : {}),
+      });
+      if (out.length >= 8) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchRadioPlaylistTracks(playlistId: string): Promise<Track[]> {
+  const now = Date.now();
+  const cached = radioPlaylistTracksCache.get(playlistId);
+  if (cached && cached.expiresAt > now) {
+    return cached.tracks;
+  }
+  try {
+    const detail = await getRemotePlaylist(playlistId, 0);
+    const tracks = detail?.tracks?.slice(0, 60) ?? [];
+    setSmallCache(
+      radioPlaylistTracksCache,
+      playlistId,
+      { tracks, expiresAt: now + RADIO_GRAPH_TTL_MS },
+      40,
+    );
+    return tracks;
+  } catch {
+    return [];
+  }
+}
+
+async function loadSeedRadioBase(
+  videoId: string,
+  seedTrack?: SmartRadioOptions["seedTrack"],
+): Promise<CachedRadioBase> {
+  const now = Date.now();
+  const cached = radioBaseCache.get(videoId);
+  if (cached && cached.expiresAt > now) {
+    return cached;
+  }
+
+  const [relatedRes, primaryRes, searchedPlRes] = await Promise.allSettled([
+    fetchRelatedTrackBundle(videoId),
+    getTrackRadio(videoId, 12),
+    seedTrack?.title
+      ? searchSeedMoodPlaylists(seedTrack.title, seedTrack.artist)
+      : Promise.resolve<RelatedPlaylistMeta[]>([]),
+  ]);
+
+  const entry: CachedRadioBase = {
+    related:
+      relatedRes.status === "fulfilled"
+        ? relatedRes.value
+        : { songs: [], playlists: [], similarArtists: [] },
+    upNextPrimary: primaryRes.status === "fulfilled" ? primaryRes.value : [],
+    searchedPlaylists: searchedPlRes.status === "fulfilled" ? searchedPlRes.value : [],
+    expiresAt: now + RADIO_GRAPH_TTL_MS,
+  };
+  setSmallCache(radioBaseCache, videoId, entry, 30);
+  return entry;
 }
 
 export async function getSmartTrackRadio(
   videoId: string,
   options: SmartRadioOptions = {},
 ): Promise<Track[]> {
-  const limit = Math.max(5, Math.min(35, options.limit ?? 22));
+  const limit = Math.max(5, Math.min(35, options.limit ?? 10));
   const extraAnchors = Array.from(
     new Set((options.anchorIds ?? []).filter((id) => id && id !== videoId)),
   ).slice(0, 2);
 
-  const [relatedRes, primaryRes, ...anchorRes] = await Promise.allSettled([
-    fetchRelatedTrackBundle(videoId),
-    getTrackRadio(videoId, 16),
-    ...extraAnchors.map((id) => getTrackRadio(id, 14)),
+  const [base, ...anchorRes] = await Promise.all([
+    loadSeedRadioBase(videoId, options.seedTrack),
+    ...extraAnchors.map((id) => getTrackRadio(id, 12).catch(() => [] as Track[])),
   ]);
 
-  const related: RelatedTrackBundle =
-    relatedRes.status === "fulfilled"
-      ? relatedRes.value
-      : { songs: [], playlistIds: [], similarArtists: [] };
-  const upNextPrimary = primaryRes.status === "fulfilled" ? primaryRes.value : [];
-  const anchorRadios: Track[][] = anchorRes
-    .filter((r): r is PromiseFulfilledResult<Track[]> => r.status === "fulfilled")
-    .map((r) => r.value);
+  const { related, upNextPrimary, searchedPlaylists } = base;
+  const anchorRadios: Track[][] = anchorRes.filter((list) => list.length > 0);
 
-  // Pull up to 3 human-curated mood playlists from getRelated for Spotify-style playlist co-occurrence
-  const plIds = related.playlistIds.slice(0, 3);
-  const seedArtistLower = options.seedTrack?.artist?.split(/[,&]/)[0]?.trim().toLowerCase() ?? "";
-  const neighborSeed =
-    extraAnchors.length === 0
-      ? (related.songs.find(
-          (t) =>
-            t.sourceId !== videoId &&
-            (!seedArtistLower || !t.artist.toLowerCase().includes(seedArtistLower)),
-        ) ?? related.songs[0])
-      : undefined;
+  const skippedArtistKeys = new Set(
+    (options.skippedArtists ?? []).map((a) => primaryArtistKey(a)).filter(Boolean),
+  );
+  const seedArtistKey = options.seedTrack?.artist ? primaryArtistKey(options.seedTrack.artist) : "";
+  const tasteArtistWeights = options.tasteProfile?.artistWeights ?? {};
 
-  const [neighborRes, ...playlistResults] = await Promise.allSettled([
-    neighborSeed ? getTrackRadio(neighborSeed.sourceId, 14) : Promise.resolve<Track[]>([]),
-    ...plIds.map((plId) => getRemotePlaylist(plId, 0)),
+  // Rank and filter playlists BEFORE fetching their tracks so grab-bag dumps never enter the pool
+  const mergedPlaylists = new Map<string, RelatedPlaylistMeta>();
+  for (const pl of [...related.playlists, ...searchedPlaylists]) {
+    if (!pl.id || mergedPlaylists.has(pl.id)) continue;
+    mergedPlaylists.set(pl.id, pl);
+  }
+  const qualifiedPlaylists = Array.from(mergedPlaylists.values())
+    .map((pl) => ({ pl, purity: scorePlaylistTitle(pl.title, pl.subtitle) }))
+    .filter((entry) => entry.purity >= 0.8)
+    .sort((a, b) => b.purity - a.purity)
+    .slice(0, 3)
+    .map((entry) => entry.pl);
+
+  // Harvest top tracks from up to 5 clean similar artists, preferring any that overlap user taste
+  const harvestedArtists = related.similarArtists
+    .filter((a): a is { name: string; id: string } => {
+      const key = primaryArtistKey(a.name);
+      if (!a.id || !key) return false;
+      if (key === seedArtistKey || skippedArtistKeys.has(key)) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      const wa = tasteArtistWeights[primaryArtistKey(a.name)] ?? 0;
+      const wb = tasteArtistWeights[primaryArtistKey(b.name)] ?? 0;
+      return wb - wa;
+    })
+    .slice(0, 5);
+
+  const [artistTrackResults, playlistTrackResults] = await Promise.all([
+    Promise.all(harvestedArtists.map((a) => fetchArtistTopTracksLite(a.id, a.name))),
+    Promise.all(qualifiedPlaylists.map((pl) => fetchRadioPlaylistTracks(pl.id))),
   ]);
 
-  if (neighborRes.status === "fulfilled" && neighborRes.value.length > 0) {
-    anchorRadios.push(neighborRes.value);
+  const similarArtistTracks: Track[] = [];
+  for (const list of artistTrackResults) {
+    for (const track of list) {
+      similarArtistTracks.push(track);
+    }
   }
 
-  const playlistPools: Track[][] = [];
-  for (const res of playlistResults) {
-    if (res.status !== "fulfilled" || !res.value?.tracks?.length) continue;
-    playlistPools.push(res.value.tracks.slice(0, 45));
-  }
+  const playlistPools: RadioPlaylistPool[] = [];
+  qualifiedPlaylists.forEach((pl, idx) => {
+    const tracks = playlistTrackResults[idx];
+    if (!tracks || tracks.length === 0) return;
+    playlistPools.push({
+      id: pl.id,
+      title: pl.title,
+      subtitle: pl.subtitle,
+      tracks,
+    });
+  });
 
   return rankSmartRadioCandidates({
     seedId: videoId,
@@ -1128,10 +1328,12 @@ export async function getSmartTrackRadio(
     upNextPrimary,
     anchorRadios,
     similarArtists: related.similarArtists,
+    similarArtistTracks,
     anchorArtists: options.anchorArtists,
     excludeIds: options.excludeIds,
     excludeTitleKeys: options.excludeTitleKeys,
     skippedArtists: options.skippedArtists,
+    tasteProfile: options.tasteProfile,
     limit,
   });
 }

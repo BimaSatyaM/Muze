@@ -696,8 +696,8 @@ export const usePlayerStore = create<PlayerState>()(
           seen.add(normalized.id);
           tracks.push(normalized);
         }
-        set((s) => ({
-          playlists: [
+        set((s) => {
+          const playlists = [
             {
               id,
               name: trimmed || "Imported playlist",
@@ -707,8 +707,29 @@ export const usePlayerStore = create<PlayerState>()(
               updatedAt: now,
             },
             ...s.playlists,
-          ],
-        }));
+          ];
+          // Lightly warm artist affinity from imported playlists so Trending For You and radio adapt immediately
+          let nextArtistCounts = s.artistPlayCounts;
+          const seenArtists = new Set<string>();
+          for (const track of tracks) {
+            const key = primaryArtistKey(track.artist);
+            if (!key || seenArtists.has(key)) continue;
+            seenArtists.add(key);
+            nextArtistCounts = bumpBoundedCount(nextArtistCounts, key, MAX_ARTIST_COUNTS, 1);
+            if (seenArtists.size >= 30) break;
+          }
+          const forYouSnapshot =
+            s.forYouSnapshot && s.forYouSnapshot.seeds.length > 0
+              ? s.forYouSnapshot
+              : computeForYouSnapshot({
+                  recentlyPlayed: s.recentlyPlayed,
+                  likedTracks: s.likedTracks,
+                  playlists,
+                  trackPlayCounts: s.trackPlayCounts,
+                  artistPlayCounts: nextArtistCounts,
+                });
+          return { playlists, artistPlayCounts: nextArtistCounts, forYouSnapshot };
+        });
         return id;
       },
 

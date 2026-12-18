@@ -601,7 +601,8 @@ export async function desktopGetTrackRadio(
         ((options.anchorIds && options.anchorIds.length > 0) ||
           (options.excludeIds && options.excludeIds.length > 0) ||
           (options.excludeTitleKeys && options.excludeTitleKeys.length > 0) ||
-          (options.skippedArtists && options.skippedArtists.length > 0)),
+          (options.skippedArtists && options.skippedArtists.length > 0) ||
+          Boolean(options.tasteProfile)),
     );
     if (hasSessionContext) {
       return await getSmartTrackRadio(sourceId, options);

@@ -747,3 +747,135 @@ test("parseSpotifyEmbedHtml selects 640px HD cover and upgradeThumbnailUrl upgra
     "https://image-cdn-ak.spotifycdn.com/image/ab67706f0000000321a4937872f1dc81e2f37cd1",
   );
 });
+
+test("toPerceptualVolume maps linear slider positions to a 50 dB logarithmic gain curve", async () => {
+  const { toPerceptualVolume } = await import("./types.ts");
+  assert.equal(toPerceptualVolume(0), 0);
+  assert.equal(toPerceptualVolume(-0.2), 0);
+  assert.equal(toPerceptualVolume(1), 1);
+  assert.equal(toPerceptualVolume(1.5), 1);
+  assert.equal(toPerceptualVolume(Number.NaN), 0);
+
+  const at5 = toPerceptualVolume(0.05);
+  const at25 = toPerceptualVolume(0.25);
+  const at50 = toPerceptualVolume(0.5);
+  const at75 = toPerceptualVolume(0.75);
+  assert.ok(at5 > 0 && at5 < 0.002, `expected whisper gain at 5%, got ${at5}`);
+  assert.ok(at5 < at25 && at25 < at50 && at50 < at75 && at75 < 1);
+  assert.ok(Math.abs(at50 - 0.0532) < 0.005, `expected ~-25.5 dB gain at 50%, got ${at50}`);
+});
+
+test("scorePlaylistTitle rejects generic/junk dumps and boosts focused mood playlists", async () => {
+  const { scorePlaylistTitle } = await import("./radio.ts");
+  assert.equal(scorePlaylistTitle("Inglisshhh 🤓"), 0);
+  assert.equal(scorePlaylistTitle("motivacion gym"), 0);
+  assert.equal(scorePlaylistTitle("Top 100 Hits 2012"), 0);
+  assert.equal(scorePlaylistTitle("Best Wedding Songs"), 0);
+  assert.ok(scorePlaylistTitle("Late Night Heartbreak Indie") > 1.2);
+  assert.ok(scorePlaylistTitle("bittersweet nostalgic 3am") > 1.2);
+});
+
+test("rankSmartRadioCandidates applies neighborhood-gated taste fusion, rejects knockoffs, and prevents unrelated genre bleed", async () => {
+  const { buildRadioTasteProfile, rankSmartRadioCandidates } = await import("./radio.ts");
+  const mk = (id: string, title: string, artist: string, durationSec = 220): Track => ({
+    id: `ytmusic:${id}`,
+    sourceType: "ytmusic",
+    sourceId: id,
+    title,
+    artist,
+    durationSec,
+    thumbnailUrl: "",
+  });
+
+  const tasteProfile = buildRadioTasteProfile({
+    likedTracks: [
+      mk("hw1", "Heat Waves", "Glass Animals"),
+      mk("lhg1", "Let Her Go", "Passenger"),
+    ],
+    playlists: [
+      {
+        id: "pl-midnight",
+        name: "Mid Night songs",
+        createdAt: 1,
+        updatedAt: 1,
+        tracks: [
+          mk("hc1", "Hotel California", "Eagles"),
+          mk("rhw1", "Right Here Waiting", "Richard Marx"),
+          mk("tr1", "The Reason", "Hoobastank"),
+          mk("tnwm1", "The Night We Met", "Lord Huron"),
+        ],
+      },
+    ],
+  });
+
+  // 1) Gotye seed: Glass Animals & Passenger connect to the neighborhood while knockoffs & junk playlists get dropped
+  const gotyeRanked = rankSmartRadioCandidates({
+    seedId: "gotyeSeed",
+    seedTrack: { title: "Somebody That I Used To Know", artist: "Gotye", durationSec: 244 },
+    relatedSongs: [
+      mk("hub1", "Rolling in the Deep", "Adele", 0),
+      mk("knock1", "Pumped Up Kicks", "Audiogroove", 240),
+    ],
+    upNextPrimary: [
+      mk("hub1Alt", "Rolling in the Deep", "Adele", 228),
+      mk("lhg1", "Let Her Go", "Passenger", 252),
+    ],
+    similarArtists: [{ name: "Glass Animals" }, { name: "Foster The People" }],
+    similarArtistTracks: [
+      mk("ga1", "Gooey", "Glass Animals", 289),
+      mk("ftp1", "Helena Beat", "Foster The People", 276),
+    ],
+    playlistPools: [
+      {
+        title: "Inglisshhh 🤓",
+        tracks: [mk("junk1", "Thrift Shop", "Macklemore"), mk("hub1", "Rolling in the Deep", "Adele")],
+      },
+      {
+        title: "bittersweet nostalgic indie heartbreak",
+        tracks: [
+          mk("gotyeSeed", "Somebody That I Used To Know", "Gotye"),
+          mk("tnwm1", "The Night We Met", "Lord Huron"),
+          mk("ga1", "Gooey", "Glass Animals"),
+        ],
+      },
+    ],
+    anchorRadios: [],
+    tasteProfile,
+    limit: 6,
+  });
+
+  assert.equal(gotyeRanked.some((t) => t.artist === "Audiogroove"), false);
+  assert.equal(gotyeRanked.some((t) => t.sourceId === "junk1"), false);
+  // Cross-ID dedup should keep Rolling in the Deep at most once (with backfilled durationSec = 228)
+  const adeleHits = gotyeRanked.filter((t) => t.title === "Rolling in the Deep");
+  assert.ok(adeleHits.length <= 1);
+  if (adeleHits[0]) assert.equal(adeleHits[0].durationSec, 228);
+  // Clean similar-artist + mood-playlist + taste-aligned picks must outrank the generic hub
+  const top3Ids = gotyeRanked.slice(0, 3).map((t) => t.sourceId);
+  assert.ok(top3Ids.includes("ga1"), `expected Glass Animals in top 3, got ${top3Ids.join(",")}`);
+  assert.ok(top3Ids.includes("ftp1") || top3Ids.includes("tnwm1"));
+
+  // 2) Phonk seed: zero overlap with Mid Night songs -> Eagles / Richard Marx get ZERO taste boost
+  const phonkRanked = rankSmartRadioCandidates({
+    seedId: "phonkSeed",
+    seedTrack: { title: "METAMORPHOSIS", artist: "INTERWORLD", durationSec: 142 },
+    relatedSongs: [mk("ph1", "RAPTURE", "INTERWORLD"), mk("ph2", "MURDER IN MY MIND", "KORDHELL")],
+    upNextPrimary: [mk("ph3", "CLOSE EYES", "DVRST")],
+    similarArtists: [{ name: "KORDHELL" }, { name: "DVRST" }],
+    playlistPools: [
+      {
+        title: "night drive phonk",
+        tracks: [mk("phonkSeed", "METAMORPHOSIS", "INTERWORLD"), mk("ph2", "MURDER IN MY MIND", "KORDHELL")],
+      },
+      {
+        title: "random mix",
+        tracks: [mk("hc1", "Hotel California", "Eagles")],
+      },
+    ],
+    anchorRadios: [],
+    tasteProfile,
+    limit: 4,
+  });
+  assert.notEqual(phonkRanked[0]?.sourceId, "hc1");
+  assert.notEqual(phonkRanked[1]?.sourceId, "hc1");
+});

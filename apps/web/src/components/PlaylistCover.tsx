@@ -1,4 +1,4 @@
-import type { Track } from "@muze/core";
+import { upgradeThumbnailUrl, type Track } from "@muze/core";
 import { handleCoverError } from "../lib/cover.ts";
 
 interface PlaylistCoverProps {
@@ -12,7 +12,7 @@ export function PlaylistCover({ tracks, coverUrl, sizeClass, radiusClass = "roun
   if (coverUrl) {
     return (
       <img
-        src={coverUrl}
+        src={upgradeThumbnailUrl(coverUrl)}
         alt=""
         loading="lazy"
         decoding="async"

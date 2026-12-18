@@ -1226,8 +1226,10 @@ function mountFallbackEngine(
     rafId = window.requestAnimationFrame(tick);
   };
 
+  const isWindowActive = () => !document.hidden && document.hasFocus();
+
   const start = () => {
-    if (rafId !== 0 || document.hidden) return;
+    if (rafId !== 0 || !isWindowActive()) return;
     lastMs = performance.now();
     rafId = window.requestAnimationFrame(tick);
   };
@@ -1239,9 +1241,9 @@ function mountFallbackEngine(
     }
   };
 
-  const onVisibility = () => {
-    if (document.hidden) stop();
-    else start();
+  const syncActive = () => {
+    if (isWindowActive()) start();
+    else stop();
   };
 
   const onResize = () => {
@@ -1254,7 +1256,9 @@ function mountFallbackEngine(
 
   start();
   window.addEventListener("resize", onResize);
-  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("blur", syncActive);
+  window.addEventListener("focus", syncActive);
+  document.addEventListener("visibilitychange", syncActive);
 
   return {
     updateConfig: (nextSeason, nextLight) => {
@@ -1270,7 +1274,9 @@ function mountFallbackEngine(
       stop();
       if (resizeRaf !== 0) window.cancelAnimationFrame(resizeRaf);
       window.removeEventListener("resize", onResize);
-      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("blur", syncActive);
+      window.removeEventListener("focus", syncActive);
+      document.removeEventListener("visibilitychange", syncActive);
     },
   };
 }
@@ -1345,7 +1351,7 @@ export function SeasonalCanvasOverlay() {
               width: window.innerWidth,
               height: window.innerHeight,
               dpr,
-              paused: document.hidden,
+              paused: document.hidden || !document.hasFocus(),
             },
             [offscreen, ...bitmaps],
           );
@@ -1375,13 +1381,15 @@ export function SeasonalCanvasOverlay() {
       });
     };
 
-    const onVisibility = () => {
+    const syncWorkerPause = () => {
       if (disposed || !initialized) return;
-      worker.postMessage({ type: "pause", paused: document.hidden });
+      worker.postMessage({ type: "pause", paused: document.hidden || !document.hasFocus() });
     };
 
     window.addEventListener("resize", onResize);
-    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("blur", syncWorkerPause);
+    window.addEventListener("focus", syncWorkerPause);
+    document.addEventListener("visibilitychange", syncWorkerPause);
 
     bridgeRef.current = {
       updateConfig: (nextSeason, nextLight) => {
@@ -1393,7 +1401,9 @@ export function SeasonalCanvasOverlay() {
         disposed = true;
         if (resizeRaf !== 0) window.cancelAnimationFrame(resizeRaf);
         window.removeEventListener("resize", onResize);
-        document.removeEventListener("visibilitychange", onVisibility);
+        window.removeEventListener("blur", syncWorkerPause);
+        window.removeEventListener("focus", syncWorkerPause);
+        document.removeEventListener("visibilitychange", syncWorkerPause);
         worker.terminate();
       },
     };

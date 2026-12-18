@@ -55,9 +55,11 @@ export function PlayerDock() {
 
   const fillRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
-  const knobRef = useRef<HTMLDivElement>(null);
+  const knobTrackRef = useRef<HTMLDivElement>(null);
   const currentTextRef = useRef<HTMLSpanElement>(null);
   const durationTextRef = useRef<HTMLSpanElement>(null);
+  const lastCurSecRef = useRef(-1);
+  const lastDurSecRef = useRef(-1);
   const currentSecRef = useRef(0);
   const durationRef = useRef(0);
   const barRef = useRef<HTMLDivElement>(null);
@@ -71,12 +73,20 @@ export function PlayerDock() {
       currentSecRef.current = current;
       durationRef.current = duration;
       if (!draggingRef.current) {
-        const pct = duration > 0 ? Math.min(100, (current / duration) * 100) : 0;
-        if (fillRef.current) fillRef.current.style.width = `${pct}%`;
-        if (knobRef.current) knobRef.current.style.left = `${pct}%`;
-        if (currentTextRef.current) currentTextRef.current.textContent = formatTime(current);
+        const ratio = duration > 0 ? Math.min(1, Math.max(0, current / duration)) : 0;
+        if (fillRef.current) fillRef.current.style.transform = `scaleX(${ratio})`;
+        if (knobTrackRef.current) knobTrackRef.current.style.transform = `translate3d(${ratio * 100}%, 0, 0)`;
+        const curWhole = Math.max(0, Math.floor(current));
+        if (curWhole !== lastCurSecRef.current) {
+          lastCurSecRef.current = curWhole;
+          if (currentTextRef.current) currentTextRef.current.textContent = formatTime(current);
+        }
       }
-      if (durationTextRef.current) durationTextRef.current.textContent = formatTime(duration);
+      const durWhole = Math.max(0, Math.floor(duration));
+      if (durWhole !== lastDurSecRef.current) {
+        lastDurSecRef.current = durWhole;
+        if (durationTextRef.current) durationTextRef.current.textContent = formatTime(duration);
+      }
     });
   }, []);
 
@@ -87,10 +97,13 @@ export function PlayerDock() {
     const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
     const sec = ratio * durationRef.current;
     dragSeekSecRef.current = sec;
-    const pct = ratio * 100;
-    if (fillRef.current) fillRef.current.style.width = `${pct}%`;
-    if (knobRef.current) knobRef.current.style.left = `${pct}%`;
-    if (currentTextRef.current) currentTextRef.current.textContent = formatTime(sec);
+    if (fillRef.current) fillRef.current.style.transform = `scaleX(${ratio})`;
+    if (knobTrackRef.current) knobTrackRef.current.style.transform = `translate3d(${ratio * 100}%, 0, 0)`;
+    const curWhole = Math.max(0, Math.floor(sec));
+    if (curWhole !== lastCurSecRef.current) {
+      lastCurSecRef.current = curWhole;
+      if (currentTextRef.current) currentTextRef.current.textContent = formatTime(sec);
+    }
   };
 
   const volumeFromClientX = (clientX: number) => {
@@ -279,14 +292,16 @@ export function PlayerDock() {
           >
             <div
               ref={fillRef}
-              className="h-full rounded-[3px] bg-[var(--primary)]"
-              style={{ width: "0%" }}
+              className="h-full w-full origin-left rounded-[3px] bg-[var(--primary)] will-change-transform"
+              style={{ transform: "scaleX(0)" }}
             />
             <div
-              ref={knobRef}
-              className="muze-knob pointer-events-none absolute top-1/2 h-[13px] w-[13px] -translate-x-1/2 -translate-y-1/2 rounded-full"
-              style={{ left: "0%" }}
-            />
+              ref={knobTrackRef}
+              className="pointer-events-none absolute inset-0 will-change-transform"
+              style={{ transform: "translate3d(0%, 0, 0)" }}
+            >
+              <div className="muze-knob absolute top-1/2 left-0 h-[13px] w-[13px] -translate-x-1/2 -translate-y-1/2 rounded-full" />
+            </div>
           </div>
           <span ref={durationTextRef} className="w-9">
             0:00

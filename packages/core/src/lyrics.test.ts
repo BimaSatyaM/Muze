@@ -708,3 +708,42 @@ test("pickBestImportedTrackMatch prefers exact studio match over remix or cover"
   );
   assert.equal(match?.sourceId, "studio1");
 });
+
+test("parseSpotifyEmbedHtml selects 640px HD cover and upgradeThumbnailUrl upgrades 64px Spotify URLs", async () => {
+  const { parseSpotifyEmbedHtml } = await import("./playlist-import.ts");
+  const html = `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+    props: {
+      pageProps: {
+        state: {
+          data: {
+            entity: {
+              name: "Mid Night songs",
+              visualIdentity: {
+                image: [
+                  { url: "https://image-cdn-ak.spotifycdn.com/image/ab67706c00006c118bc80c95b9d248cf462c0bd1", maxWidth: 64, maxHeight: 64 },
+                  { url: "https://image-cdn-ak.spotifycdn.com/image/ab67706c0000bebb8bc80c95b9d248cf462c0bd1", maxWidth: 640, maxHeight: 640 },
+                  { url: "https://image-cdn-ak.spotifycdn.com/image/ab67706c0000da848bc80c95b9d248cf462c0bd1", maxWidth: 300, maxHeight: 300 },
+                ],
+              },
+              trackList: [{ title: "Hotel California", subtitle: "Eagles", duration: 391000 }],
+            },
+          },
+        },
+      },
+    },
+  })}</script>`;
+
+  const parsed = parseSpotifyEmbedHtml(html);
+  assert.equal(
+    parsed?.coverUrl,
+    "https://image-cdn-ak.spotifycdn.com/image/ab67706c0000bebb8bc80c95b9d248cf462c0bd1",
+  );
+  assert.equal(
+    upgradeThumbnailUrl("https://image-cdn-ak.spotifycdn.com/image/ab67706c00006c118bc80c95b9d248cf462c0bd1"),
+    "https://image-cdn-ak.spotifycdn.com/image/ab67706c0000bebb8bc80c95b9d248cf462c0bd1",
+  );
+  assert.equal(
+    upgradeThumbnailUrl("https://image-cdn-ak.spotifycdn.com/image/ab67706f0000000121a4937872f1dc81e2f37cd1"),
+    "https://image-cdn-ak.spotifycdn.com/image/ab67706f0000000321a4937872f1dc81e2f37cd1",
+  );
+});

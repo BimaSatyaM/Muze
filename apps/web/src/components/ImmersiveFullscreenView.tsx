@@ -76,6 +76,21 @@ export function ImmersiveFullscreenView() {
   const [activeIndex, setActiveIndex] = useState(-1);
   const [videoReady, setVideoReady] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
+  const [windowActive, setWindowActive] = useState(
+    () => typeof document === "undefined" || (!document.hidden && document.hasFocus()),
+  );
+
+  useEffect(() => {
+    const sync = () => setWindowActive(!document.hidden && document.hasFocus());
+    window.addEventListener("blur", sync);
+    window.addEventListener("focus", sync);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      window.removeEventListener("blur", sync);
+      window.removeEventListener("focus", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, []);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastAudioSecRef = useRef(0);
@@ -86,6 +101,8 @@ export function ImmersiveFullscreenView() {
   const knobRef = useRef<HTMLDivElement>(null);
   const currentTextRef = useRef<HTMLSpanElement>(null);
   const durationTextRef = useRef<HTMLSpanElement>(null);
+  const lastCurSecRef = useRef(-1);
+  const lastDurSecRef = useRef(-1);
   const currentSecRef = useRef(0);
   const durationRef = useRef(0);
   const barRef = useRef<HTMLDivElement>(null);
@@ -115,7 +132,7 @@ export function ImmersiveFullscreenView() {
   });
   const hasLyricsStage = Boolean(currentTrack) && showLyrics && (lyricsLoading || Boolean(lyrics));
   const mvActive = Boolean(currentTrack && wantsVideo && mv?.videoId && !videoFailed && videoReady);
-  const ambientPaused = !isPlaying || mvActive;
+  const ambientPaused = !isPlaying || mvActive || !windowActive;
 
   useEffect(() => {
     setVideoReady(false);
@@ -149,12 +166,17 @@ export function ImmersiveFullscreenView() {
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !mv?.videoId || !wantsVideo || videoFailed) return;
-    if (isPlaying) {
+    if (isPlaying && windowActive) {
+      const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+      const pos = audioEngine.getCurrentTime();
+      if (Math.abs((video.currentTime || 0) - (dur > 0 ? pos % dur : pos)) > 1.5) {
+        video.currentTime = dur > 0 ? pos % dur : pos;
+      }
       void video.play().catch(() => {});
     } else {
       video.pause();
     }
-  }, [isPlaying, mv?.videoId, wantsVideo, videoFailed]);
+  }, [isPlaying, windowActive, mv?.videoId, wantsVideo, videoFailed]);
 
   useEffect(() => {
     lastAudioSecRef.current = audioEngine.getCurrentTime();
@@ -224,6 +246,8 @@ export function ImmersiveFullscreenView() {
   }, [wakeControls, reduceGlass, fullscreenBgMode, setFullscreenBgMode]);
 
   useEffect(() => {
+    lastCurSecRef.current = -1;
+    lastDurSecRef.current = -1;
     return audioEngine.subscribeTime((current, duration) => {
       currentSecRef.current = current;
       durationRef.current = duration;
@@ -231,9 +255,17 @@ export function ImmersiveFullscreenView() {
         const pct = duration > 0 ? Math.min(100, (current / duration) * 100) : 0;
         if (fillRef.current) fillRef.current.style.width = `${pct}%`;
         if (knobRef.current) knobRef.current.style.left = `${pct}%`;
-        if (currentTextRef.current) currentTextRef.current.textContent = formatTime(current);
+        const curWhole = Math.max(0, Math.floor(current));
+        if (curWhole !== lastCurSecRef.current) {
+          lastCurSecRef.current = curWhole;
+          if (currentTextRef.current) currentTextRef.current.textContent = formatTime(current);
+        }
       }
-      if (durationTextRef.current) durationTextRef.current.textContent = formatTime(duration);
+      const durWhole = Math.max(0, Math.floor(duration));
+      if (durWhole !== lastDurSecRef.current) {
+        lastDurSecRef.current = durWhole;
+        if (durationTextRef.current) durationTextRef.current.textContent = formatTime(duration);
+      }
     });
   }, [currentTrack?.id]);
 

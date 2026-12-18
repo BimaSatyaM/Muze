@@ -11,6 +11,10 @@ interface SpringState {
   y: number;
   s: number;
   g: number;
+  lastBg: string;
+  lastY: string;
+  lastS: string;
+  lastG: string;
 }
 
 function wordDurationMs(words: LyricsWord[], idx: number): number {
@@ -42,7 +46,15 @@ export function SyncedLineWords({ words, emphasis = "fullscreen" }: SyncedLineWo
   );
 
   useEffect(() => {
-    springRefs.current = meta.map(() => ({ y: 0, s: 1, g: 0 }));
+    springRefs.current = meta.map(() => ({
+      y: 0,
+      s: 1,
+      g: 0,
+      lastBg: "",
+      lastY: "",
+      lastS: "",
+      lastG: "",
+    }));
     lastNowRef.current = performance.now();
 
     const normalLift = emphasis === "fullscreen" ? -1.8 : -1;
@@ -61,7 +73,11 @@ export function SyncedLineWords({ words, emphasis = "fullscreen" }: SyncedLineWo
 
         const { word, duration, held } = meta[i];
         const fillP = clamp01((ms - word.startMs) / duration);
-        el.style.backgroundPosition = `${((1 - fillP) * 100).toFixed(2)}% 0`;
+        const bgVal = `${((1 - fillP) * 100).toFixed(2)}% 0`;
+        if (bgVal !== st.lastBg) {
+          st.lastBg = bgVal;
+          el.style.backgroundPosition = bgVal;
+        }
 
         let targetY = 0;
         let targetS = 1;
@@ -80,12 +96,24 @@ export function SyncedLineWords({ words, emphasis = "fullscreen" }: SyncedLineWo
         st.s += (targetS - st.s) * alpha;
         st.g += (targetG - st.g) * alpha;
 
-        el.style.setProperty("--word-y", `${st.y.toFixed(2)}px`);
+        const yVal = `${st.y.toFixed(2)}px`;
+        if (yVal !== st.lastY) {
+          st.lastY = yVal;
+          el.style.setProperty("--word-y", yVal);
+        }
         if (held || Math.abs(st.s - 1) > 0.0005) {
-          el.style.setProperty("--word-s", st.s.toFixed(4));
+          const sVal = st.s.toFixed(4);
+          if (sVal !== st.lastS) {
+            st.lastS = sVal;
+            el.style.setProperty("--word-s", sVal);
+          }
         }
         if (held) {
-          el.style.setProperty("--word-g", `${st.g.toFixed(1)}px`);
+          const gVal = `${st.g.toFixed(1)}px`;
+          if (gVal !== st.lastG) {
+            st.lastG = gVal;
+            el.style.setProperty("--word-g", gVal);
+          }
         }
       }
     };

@@ -2,6 +2,7 @@ import {
   extractBaseSongTitle,
   normalizeMatchText,
   primaryArtistKey,
+  upgradeThumbnailUrl,
   type Track,
 } from "./types.ts";
 import { detectTrackVariantTags } from "./radio.ts";
@@ -89,8 +90,12 @@ export function parseSpotifyEmbedHtml(html: string): ParsedPlaylistImport | null
               entity?: {
                 name?: string;
                 title?: string;
-                visualIdentity?: { image?: Array<{ url?: string }> };
-                coverArt?: { sources?: Array<{ url?: string }> };
+                visualIdentity?: {
+                  image?: Array<{ url?: string; maxWidth?: number; maxHeight?: number }>;
+                };
+                coverArt?: {
+                  sources?: Array<{ url?: string; width?: number | null; height?: number | null }>;
+                };
                 trackList?: Array<{
                   title?: string;
                   subtitle?: string;
@@ -107,10 +112,28 @@ export function parseSpotifyEmbedHtml(html: string): ParsedPlaylistImport | null
     if (!entity || !Array.isArray(entity.trackList)) return null;
 
     const name = cleanText(entity.name ?? entity.title) || "Spotify Playlist";
-    const coverUrl =
-      entity.visualIdentity?.image?.[0]?.url ||
-      entity.coverArt?.sources?.[0]?.url ||
-      undefined;
+    const visualImages = (entity.visualIdentity?.image ?? []).filter((img) => Boolean(img?.url));
+    const bestVisual = visualImages.reduce<{ url?: string; maxWidth?: number; maxHeight?: number } | null>(
+      (best, img) => {
+        if (!best) return img;
+        const bestArea = (best.maxWidth ?? 0) * (best.maxHeight ?? best.maxWidth ?? 0);
+        const curArea = (img.maxWidth ?? 0) * (img.maxHeight ?? img.maxWidth ?? 0);
+        return curArea > bestArea ? img : best;
+      },
+      null,
+    );
+    const coverSources = (entity.coverArt?.sources ?? []).filter((src) => Boolean(src?.url));
+    const bestSource = coverSources.reduce<{ url?: string; width?: number | null; height?: number | null } | null>(
+      (best, src) => {
+        if (!best) return src;
+        const bestArea = (best.width ?? 0) * (best.height ?? best.width ?? 0);
+        const curArea = (src.width ?? 0) * (src.height ?? src.width ?? 0);
+        return curArea > bestArea ? src : best;
+      },
+      null,
+    );
+    const rawCover = bestVisual?.url || bestSource?.url;
+    const coverUrl = rawCover ? upgradeThumbnailUrl(rawCover) : undefined;
 
     const entries: ImportedTrackSeed[] = [];
     for (const item of entity.trackList) {

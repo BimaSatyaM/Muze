@@ -79,6 +79,8 @@ class AudioEngine {
   private discordTimer: number | null = null;
   private lastAdvancingSec = -1;
   private lastAdvanceAt = 0;
+  private uiActive =
+    typeof document === "undefined" ? true : !document.hidden && document.hasFocus();
 
   constructor() {
     this.audio.preload = "auto";
@@ -198,9 +200,9 @@ class AudioEngine {
     this.audio.addEventListener(
       "timeupdate",
       () => {
-        if (!this.audio.paused && this.rafId === null) {
+        if (!this.audio.paused && this.rafId === null && this.uiActive) {
           this.startLoop();
-        } else if (this.audio.paused) {
+        } else if (this.audio.paused && this.uiActive) {
           this.emit(this.audio.currentTime || 0);
         }
         if (!this.audio.paused) {
@@ -224,6 +226,24 @@ class AudioEngine {
       },
       { signal },
     );
+
+    const syncUiActivity = () => {
+      const nextActive = !document.hidden && document.hasFocus();
+      if (nextActive === this.uiActive) return;
+      this.uiActive = nextActive;
+      if (!nextActive) {
+        this.stopLoop();
+      } else {
+        this.anchorClock();
+        this.emit(this.smoothSec);
+        if (!this.audio.paused) {
+          this.startLoop();
+        }
+      }
+    };
+    window.addEventListener("blur", syncUiActivity, { signal });
+    window.addEventListener("focus", syncUiActivity, { signal });
+    document.addEventListener("visibilitychange", syncUiActivity, { signal });
 
     window.addEventListener(
       "pagehide",
@@ -697,7 +717,7 @@ class AudioEngine {
   }
 
   private startLoop(): void {
-    if (this.rafId !== null) return;
+    if (this.rafId !== null || !this.uiActive) return;
     this.anchorClock();
     const tick = (now: number) => {
       if (!this.audio.paused) {

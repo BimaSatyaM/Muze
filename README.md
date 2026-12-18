@@ -9,12 +9,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/BimaSatyaM/Muze/releases/latest"><strong>Download Muze v0.2.0 for Windows (x64 Installer)</strong></a>
+  <a href="https://github.com/BimaSatyaM/Muze/releases/latest"><strong>Download Muze v0.2.1 for Windows (x64 Installer)</strong></a>
 </p>
 
-## Highlights in v0.2.0
+## Highlights in v0.2.1
 
-- **Single-EXE Frameless Windows Desktop App**: Lightweight ~5 MB native Tauri v2 installer (`Muze_0.2.0_x64-setup.exe`) with merged window controls, compact `1180x720` default window size, Windows Taskbar hover playback buttons (**Previous / Play-Pause / Next**), system tray playback, global media keys, and an embedded Rust HTTP `206` Range stream server.
+- **Single-EXE Frameless Windows Desktop App**: Lightweight ~5 MB native Tauri v2 installer (`Muze_0.2.1_x64-setup.exe`) with merged window controls, compact `1180x720` default window size, Windows Taskbar hover playback buttons (**Previous / Play-Pause / Next**), system tray playback, global media keys, and an embedded Rust HTTP `206` Range stream server.
 - **Anti-Drift Smart Radio & Taste-Aware Discovery**: Multi-source radio engine combining YouTube Music *Related* songs, human-curated mood playlist co-occurrence, similar artists, session anchoring, and live quick-skip pruning so autoplay stays locked to your vibe across 20+ tracks, alongside search for songs, albums, artists, profiles, and community playlists.
 - **Playlist Import (Spotify, YouTube Music, CSV, M3U & Text)**: Import public Spotify playlists (up to 100 songs via link with zero login), YouTube Music playlists, Exportify/TuneMyMusic CSVs of any size, M3U playlists, JSON backups, or plain text tracklists directly into your local Library.
 - **Syllable & Word-Synced Karaoke Lyrics**: Multi-provider lyrics pipeline (`Spicy Lyrics -> BetterLyrics -> LRCLIB -> YouTube Music`) with real-time letter-by-letter glow, inline Now Playing preview, Fullscreen Lyrics overlay, and Immersive Cinema Mode over blurred official music videos or orbiting motion cover art.
@@ -55,7 +55,7 @@ Open `http://localhost:5173/`.
 pnpm build:desktop
 ```
 
-Produces `apps/desktop/src-tauri/target/release/bundle/nsis/Muze_0.2.0_x64-setup.exe`.
+Produces `apps/desktop/src-tauri/target/release/bundle/nsis/Muze_0.2.1_x64-setup.exe`.
 
 ## Verification
 

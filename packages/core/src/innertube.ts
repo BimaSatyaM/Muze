@@ -214,11 +214,13 @@ function toTrack(item: RawItem, fallback?: TrackFallback): Track | null {
 }
 
 function collectShelfItems(res: { contents?: unknown } | undefined): RawItem[] {
-  const shelves = (res?.contents ?? []) as Array<{ contents?: RawItem[] }>;
+  const rawShelves = res?.contents;
+  if (!Array.isArray(rawShelves)) return [];
   const items: RawItem[] = [];
-  for (const shelf of shelves) {
-    for (const item of shelf.contents ?? []) {
-      items.push(item);
+  for (const shelf of rawShelves as Array<{ contents?: unknown }>) {
+    if (!Array.isArray(shelf?.contents)) continue;
+    for (const item of shelf.contents as RawItem[]) {
+      if (item) items.push(item);
     }
   }
   return items;
@@ -226,13 +228,14 @@ function collectShelfItems(res: { contents?: unknown } | undefined): RawItem[] {
 
 function collectParsedSearchItems(res: unknown): RawItem[] {
   const memoShelves = (
-    res as { contents_memo?: Map<string, Array<{ contents?: RawItem[] }>> } | undefined
+    res as { contents_memo?: Map<string, Array<{ contents?: unknown }>> } | undefined
   )?.contents_memo?.get("MusicShelf");
-  if (memoShelves && memoShelves.length > 0) {
+  if (Array.isArray(memoShelves) && memoShelves.length > 0) {
     const items: RawItem[] = [];
     for (const shelf of memoShelves) {
-      for (const item of shelf.contents ?? []) {
-        items.push(item);
+      if (!Array.isArray(shelf?.contents)) continue;
+      for (const item of shelf.contents as RawItem[]) {
+        if (item) items.push(item);
       }
     }
     return items;
@@ -333,8 +336,9 @@ export async function getSearchSuggestions(query: string): Promise<SearchSuggest
   const profiles: ProfileSummary[] = [];
   const seenProfiles = new Set<string>();
 
-  for (const sec of sections ?? []) {
-    for (const item of sec.contents ?? []) {
+  for (const sec of Array.isArray(sections) ? sections : []) {
+    if (!Array.isArray(sec?.contents)) continue;
+    for (const item of sec.contents) {
       const suggestionText = textOf(item.suggestion).trim();
       if (suggestionText) {
         const lower = suggestionText.toLowerCase();

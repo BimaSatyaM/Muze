@@ -185,6 +185,14 @@ export function upgradeThumbnailUrl(url: string): string {
   if (url.includes("i.ytimg.com/vi/")) {
     return url.replace(/\/(default|mqdefault)\.jpg(?:\?.*)?$/, "/hqdefault.jpg");
   }
+  if (url.includes("spotifycdn.com/image/") || url.includes("i.scdn.co/image/")) {
+    return url
+      .replace(/\/ab67706f0000000[12]([a-f0-9]{24})/i, "/ab67706f00000003$1")
+      .replace(/\/ab67706c0000(?:6c11|da84)([a-f0-9]{24})/i, "/ab67706c0000bebb$1");
+  }
+  if (url.includes("mosaic.scdn.co/")) {
+    return url.replace(/\/(60|300)\//, "/640/");
+  }
   return url;
 }
 

@@ -23,6 +23,7 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutSt
 use tokio::sync::oneshot;
 
 mod taskbar;
+mod updater;
 
 const HEAD_BYTES: usize = 262_144;
 const STREAM_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
@@ -72,6 +73,7 @@ struct GatewayState {
     ytm_cookie: Mutex<Option<String>>,
     ytm_watcher_active: AtomicBool,
     discord: Arc<DiscordPresenceQueue>,
+    updater: updater::UpdaterState,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -614,6 +616,7 @@ impl GatewayState {
             ytm_cookie: Mutex::new(load_saved_ytm_cookie()),
             ytm_watcher_active: AtomicBool::new(false),
             discord: DiscordPresenceQueue::new(),
+            updater: updater::UpdaterState::new(),
         }
     }
 }
@@ -1521,6 +1524,49 @@ async fn taskbar_state_handler(
     Json(serde_json::json!({ "ok": true })).into_response()
 }
 
+async fn updater_check_handler(
+    State(state): State<Arc<GatewayState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_trusted_muze_origin(&headers) {
+        return json_error(StatusCode::FORBIDDEN, "Untrusted request origin");
+    }
+    match updater::check_latest_release(&state.proxy_client).await {
+        Ok(result) => Json(result).into_response(),
+        Err(msg) => json_error(StatusCode::BAD_GATEWAY, &msg),
+    }
+}
+
+async fn updater_install_handler(
+    State(state): State<Arc<GatewayState>>,
+    headers: HeaderMap,
+    Json(payload): Json<updater::InstallUpdateRequest>,
+) -> Response {
+    if !is_trusted_muze_origin(&headers) {
+        return json_error(StatusCode::FORBIDDEN, "Untrusted request origin");
+    }
+    if state.updater.is_busy() {
+        return Json(state.updater.snapshot()).into_response();
+    }
+    let client = state.stream_client.clone();
+    let updater_state = state.updater.clone();
+    let app_handle = state.app_handle.lock().unwrap().clone();
+    tokio::spawn(async move {
+        updater::download_and_launch_installer(client, updater_state, app_handle, payload).await;
+    });
+    Json(serde_json::json!({ "ok": true, "phase": "downloading" })).into_response()
+}
+
+async fn updater_status_handler(
+    State(state): State<Arc<GatewayState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_trusted_muze_origin(&headers) {
+        return json_error(StatusCode::FORBIDDEN, "Untrusted request origin");
+    }
+    Json(state.updater.snapshot()).into_response()
+}
+
 fn spawn_gateway_server(std_listener: StdTcpListener, state: Arc<GatewayState>) {
     std::thread::Builder::new()
         .name("muze-gateway".to_string())
@@ -1565,6 +1611,18 @@ fn spawn_gateway_server(std_listener: StdTcpListener, state: Arc<GatewayState>) 
                     .route(
                         "/__muze_taskbar/state",
                         post(taskbar_state_handler).options(options_ok),
+                    )
+                    .route(
+                        "/__muze_updater/check",
+                        get(updater_check_handler).options(options_ok),
+                    )
+                    .route(
+                        "/__muze_updater/install",
+                        post(updater_install_handler).options(options_ok),
+                    )
+                    .route(
+                        "/__muze_updater/status",
+                        get(updater_status_handler).options(options_ok),
                     )
                     .route(
                         "/api/tracks/{id}/stream",

@@ -566,3 +566,64 @@ export function subscribeYtMusicAuthChanged(listener: () => void): () => void {
     unsubscribe?.();
   };
 }
+
+export interface DesktopUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  title: string;
+  notes: string;
+  publishedAt?: string | null;
+  releaseUrl: string;
+  assetName?: string | null;
+  assetSize?: number | null;
+  downloadUrl?: string | null;
+  sha256?: string | null;
+}
+
+export interface DesktopUpdateInstallStatus {
+  phase: "idle" | "downloading" | "verifying" | "installing" | "error";
+  downloadedBytes: number;
+  totalBytes: number;
+  error?: string | null;
+}
+
+export async function checkDesktopUpdate(): Promise<DesktopUpdateInfo | null> {
+  if (!isDesktopInProcess()) return null;
+  try {
+    const res = await fetch(apiUrl("/__muze_updater/check"));
+    if (!res.ok) return null;
+    return (await res.json()) as DesktopUpdateInfo;
+  } catch {
+    return null;
+  }
+}
+
+export async function startDesktopUpdateInstall(payload: {
+  downloadUrl: string;
+  assetName?: string | null;
+  sha256?: string | null;
+}): Promise<boolean> {
+  if (!isDesktopInProcess()) return false;
+  try {
+    const res = await fetch(apiUrl("/__muze_updater/install"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function getDesktopUpdateStatus(): Promise<DesktopUpdateInstallStatus | null> {
+  if (!isDesktopInProcess()) return null;
+  try {
+    const res = await fetch(apiUrl("/__muze_updater/status"));
+    if (!res.ok) return null;
+    return (await res.json()) as DesktopUpdateInstallStatus;
+  } catch {
+    return null;
+  }
+}

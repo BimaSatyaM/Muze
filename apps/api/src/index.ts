@@ -797,14 +797,53 @@ app.post("/api/tracks/:id/radio", async (c) => {
           .slice(0, 12)
           .map((raw) => {
             if (!raw || typeof raw !== "object") return null;
-            const entry = raw as { name?: unknown; artistKeys?: unknown; trackIds?: unknown };
+            const entry = raw as {
+              name?: unknown;
+              artistKeys?: unknown;
+              trackIds?: unknown;
+              sampleTracks?: unknown;
+            };
             const artistKeys = cleanStrList(entry.artistKeys, 40);
             const trackIds = cleanIdList(entry.trackIds, 40);
+            const sampleTracks: Track[] = Array.isArray(entry.sampleTracks)
+              ? entry.sampleTracks
+                  .slice(0, 10)
+                  .map((t): Track | null => {
+                    if (!t || typeof t !== "object") return null;
+                    const o = t as Partial<Track>;
+                    if (
+                      typeof o.sourceId !== "string" ||
+                      !/^[\w-]{6,20}$/.test(o.sourceId) ||
+                      typeof o.title !== "string" ||
+                      !o.title.trim() ||
+                      typeof o.artist !== "string" ||
+                      !o.artist.trim()
+                    ) {
+                      return null;
+                    }
+                    return {
+                      id: `ytmusic:${o.sourceId}`,
+                      sourceType: "ytmusic",
+                      sourceId: o.sourceId,
+                      title: o.title.trim().slice(0, 160),
+                      artist: o.artist.trim().slice(0, 160),
+                      ...(typeof o.artistId === "string" && o.artistId ? { artistId: o.artistId.slice(0, 60) } : {}),
+                      ...(typeof o.album === "string" && o.album ? { album: o.album.slice(0, 160) } : {}),
+                      durationSec:
+                        typeof o.durationSec === "number" && Number.isFinite(o.durationSec) && o.durationSec >= 0
+                          ? Math.round(o.durationSec)
+                          : 0,
+                      thumbnailUrl: typeof o.thumbnailUrl === "string" ? o.thumbnailUrl.slice(0, 500) : "",
+                    };
+                  })
+                  .filter((x): x is Track => x !== null)
+              : [];
             if (artistKeys.length === 0 && trackIds.length === 0) return null;
             return {
               name: typeof entry.name === "string" ? entry.name.trim().slice(0, 60) : "",
               artistKeys,
               trackIds,
+              ...(sampleTracks.length > 0 ? { sampleTracks } : {}),
             };
           })
           .filter((x): x is NonNullable<typeof x> => x !== null)

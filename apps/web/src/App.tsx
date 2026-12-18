@@ -19,6 +19,11 @@ const AccountModal = lazy(() =>
     default: m.AccountModal,
   })),
 );
+const UpdateNotice = lazy(() =>
+  import("./components/UpdateNotice.tsx").then((m) => ({
+    default: m.UpdateNotice,
+  })),
+);
 const FullscreenLyricsOverlay = lazy(() =>
   import("./components/FullscreenLyricsOverlay.tsx").then((m) => ({
     default: m.FullscreenLyricsOverlay,
@@ -407,6 +412,9 @@ function Shell() {
               <AccountModal />
             </Suspense>
           )}
+          <Suspense fallback={null}>
+            <UpdateNotice />
+          </Suspense>
           <PlayerDock />
           {seasonalTheme !== "off" && (
             <Suspense fallback={null}>

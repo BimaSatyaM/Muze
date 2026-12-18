@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { requiresYtMusicAccount } from "@muze/core";
 import { CheckIcon, ChevronDownIcon, LockIcon } from "../components/Icons.tsx";
+import { triggerDesktopUpdateCheck } from "../components/UpdateNotice.tsx";
+import { checkDesktopUpdate, isDesktopInProcess } from "../lib/api.ts";
 import {
   resolveActiveSeason,
   usePlayerStore,
@@ -66,6 +68,9 @@ export function SettingsPage() {
 
   const [qualityAuthNotice, setQualityAuthNotice] = useState<string | null>(null);
   const [openMenuPalette, setOpenMenuPalette] = useState<PaletteFamily | null>(null);
+  const [updateCheckMsg, setUpdateCheckMsg] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const isDesktopApp = isDesktopInProcess();
   const paletteGroupRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -485,6 +490,43 @@ export function SettingsPage() {
           </div>
         </div>
       </section>
+
+      {isDesktopApp && (
+        <section className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base font-semibold text-[var(--text-primary)]">App updates</h2>
+              <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                {updateCheckMsg ?? "Muze checks GitHub Releases automatically when you open the app."}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={checkingUpdate}
+              onClick={async () => {
+                setCheckingUpdate(true);
+                setUpdateCheckMsg(null);
+                try {
+                  const res = await checkDesktopUpdate();
+                  if (!res) {
+                    setUpdateCheckMsg("Could not check for updates right now.");
+                  } else if (res.updateAvailable) {
+                    setUpdateCheckMsg(`Update v${res.latestVersion} is ready to install.`);
+                    triggerDesktopUpdateCheck(res);
+                  } else {
+                    setUpdateCheckMsg(`You are on the latest version (v${res.currentVersion}).`);
+                  }
+                } finally {
+                  setCheckingUpdate(false);
+                }
+              }}
+              className="shrink-0 text-sm font-semibold text-[var(--primary)] transition-opacity hover:opacity-80 disabled:opacity-50"
+            >
+              {checkingUpdate ? "Checking..." : "Check for updates"}
+            </button>
+          </div>
+        </section>
+      )}
       </div>
     </div>
   );

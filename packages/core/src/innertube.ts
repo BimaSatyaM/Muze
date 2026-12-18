@@ -30,6 +30,8 @@ import {
   interleaveRecommendations,
 } from "./types.ts";
 import {
+  detectTrackVariantTags,
+  findResonantTasteBridges,
   rankSmartRadioCandidates,
   scorePlaylistTitle,
   type RadioPlaylistPool,
@@ -1011,10 +1013,16 @@ interface RelatedTrackBundle {
   similarArtists: Array<{ name: string; id?: string }>;
 }
 
+interface DeezerRadioBundle {
+  tracks: Track[];
+  relatedArtists: Array<{ name: string }>;
+}
+
 interface CachedRadioBase {
   related: RelatedTrackBundle;
   upNextPrimary: Track[];
   searchedPlaylists: RelatedPlaylistMeta[];
+  deezer: DeezerRadioBundle;
   expiresAt: number;
 }
 
@@ -1022,6 +1030,7 @@ const RADIO_GRAPH_TTL_MS = 15 * 60 * 1000;
 const radioBaseCache = new Map<string, CachedRadioBase>();
 const artistTopTracksCache = new Map<string, { tracks: Track[]; expiresAt: number }>();
 const radioPlaylistTracksCache = new Map<string, { tracks: Track[]; expiresAt: number }>();
+const bridgeRelatedCache = new Map<string, { songs: Track[]; expiresAt: number }>();
 
 function setSmallCache<V>(map: Map<string, V>, key: string, value: V, maxSize: number): void {
   if (map.has(key)) map.delete(key);
@@ -1214,6 +1223,120 @@ async function fetchRadioPlaylistTracks(playlistId: string): Promise<Track[]> {
   }
 }
 
+interface RawDeezerTrack {
+  title?: string;
+  duration?: number;
+  artist?: { id?: number; name?: string };
+}
+
+async function fetchDeezerSeedRadio(
+  seedTrack?: SmartRadioOptions["seedTrack"],
+): Promise<DeezerRadioBundle> {
+  const empty: DeezerRadioBundle = { tracks: [], relatedArtists: [] };
+  if (!seedTrack?.title || !seedTrack.artist) return empty;
+  const baseTitle = extractBaseSongTitle(seedTrack.title) || seedTrack.title;
+  const mainArtist = seedTrack.artist.split(/[,;&]/)[0]?.trim() || seedTrack.artist;
+  const seedArtistKey = primaryArtistKey(seedTrack.artist);
+  const seedTitleLower = baseTitle.toLowerCase();
+  const seedVariants = detectTrackVariantTags(seedTrack.title);
+
+  try {
+    const searchRes = await engineFetch(
+      `https://api.deezer.com/search/track?q=${encodeURIComponent(`${mainArtist} ${baseTitle}`)}&limit=5`,
+      { signal: AbortSignal.timeout(3500) },
+    );
+    if (!searchRes.ok) return empty;
+    const searchJson = (await searchRes.json()) as { data?: RawDeezerTrack[] };
+    const hits = Array.isArray(searchJson.data) ? searchJson.data : [];
+    const matched =
+      hits.find((h) => h.artist?.id && primaryArtistKey(h.artist.name ?? "") === seedArtistKey) ??
+      hits.find(
+        (h) => h.artist?.id && (h.title ?? "").toLowerCase().includes(seedTitleLower.slice(0, 12)),
+      );
+    const artistId = matched?.artist?.id;
+    if (!artistId) return empty;
+
+    const [radioRes, relatedRes] = await Promise.allSettled([
+      engineFetch(`https://api.deezer.com/artist/${artistId}/radio?limit=25`, {
+        signal: AbortSignal.timeout(3500),
+      }).then((r) => (r.ok ? (r.json() as Promise<{ data?: RawDeezerTrack[] }>) : null)),
+      engineFetch(`https://api.deezer.com/artist/${artistId}/related?limit=12`, {
+        signal: AbortSignal.timeout(3500),
+      }).then((r) => (r.ok ? (r.json() as Promise<{ data?: Array<{ name?: string }> }>) : null)),
+    ]);
+
+    const relatedArtists: Array<{ name: string }> = [];
+    const seenRelArtists = new Set<string>();
+    if (relatedRes.status === "fulfilled" && Array.isArray(relatedRes.value?.data)) {
+      for (const a of relatedRes.value.data) {
+        const name = a.name?.trim();
+        const key = name ? primaryArtistKey(name) : "";
+        if (!name || !key || seenRelArtists.has(key)) continue;
+        seenRelArtists.add(key);
+        relatedArtists.push({ name });
+      }
+    }
+
+    const radioSeeds: ImportedTrackSeed[] = [];
+    const seenRadioArtists = new Set<string>();
+    if (radioRes.status === "fulfilled" && Array.isArray(radioRes.value?.data)) {
+      for (const item of radioRes.value.data) {
+        const title = item.title?.trim();
+        const artist = item.artist?.name?.trim();
+        if (!title || !artist) continue;
+        const ak = primaryArtistKey(artist);
+        if (!ak || ak === seedArtistKey || seenRadioArtists.has(ak)) continue;
+        const base = (extractBaseSongTitle(title) || title).toLowerCase();
+        if (base === seedTitleLower) continue;
+
+        let badVariant = false;
+        for (const tag of detectTrackVariantTags(title)) {
+          if (tag !== "acoustic" && !seedVariants.has(tag)) {
+            badVariant = true;
+            break;
+          }
+        }
+        if (badVariant) continue;
+
+        seenRadioArtists.add(ak);
+        radioSeeds.push({
+          title,
+          artist,
+          ...(typeof item.duration === "number" && item.duration > 0
+            ? { durationSec: Math.round(item.duration) }
+            : {}),
+        });
+        if (radioSeeds.length >= 4) break;
+      }
+    }
+
+    const resolved = await Promise.all(
+      radioSeeds.map((seed) => resolveImportedTrack(seed).catch(() => null)),
+    );
+    const tracks = resolved.filter((t): t is Track => Boolean(t));
+    return { tracks, relatedArtists };
+  } catch {
+    return empty;
+  }
+}
+
+async function fetchBridgeDiscoverySongs(bridgeVideoId: string): Promise<Track[]> {
+  const now = Date.now();
+  const cached = bridgeRelatedCache.get(bridgeVideoId);
+  if (cached && cached.expiresAt > now) {
+    return cached.songs;
+  }
+  const bundle = await fetchRelatedTrackBundle(bridgeVideoId);
+  const songs = bundle.songs.slice(0, 12);
+  setSmallCache(
+    bridgeRelatedCache,
+    bridgeVideoId,
+    { songs, expiresAt: now + RADIO_GRAPH_TTL_MS },
+    25,
+  );
+  return songs;
+}
+
 async function loadSeedRadioBase(
   videoId: string,
   seedTrack?: SmartRadioOptions["seedTrack"],
@@ -1224,12 +1347,13 @@ async function loadSeedRadioBase(
     return cached;
   }
 
-  const [relatedRes, primaryRes, searchedPlRes] = await Promise.allSettled([
+  const [relatedRes, primaryRes, searchedPlRes, deezerRes] = await Promise.allSettled([
     fetchRelatedTrackBundle(videoId),
     getTrackRadio(videoId, 12),
     seedTrack?.title
       ? searchSeedMoodPlaylists(seedTrack.title, seedTrack.artist)
       : Promise.resolve<RelatedPlaylistMeta[]>([]),
+    fetchDeezerSeedRadio(seedTrack),
   ]);
 
   const entry: CachedRadioBase = {
@@ -1239,6 +1363,10 @@ async function loadSeedRadioBase(
         : { songs: [], playlists: [], similarArtists: [] },
     upNextPrimary: primaryRes.status === "fulfilled" ? primaryRes.value : [],
     searchedPlaylists: searchedPlRes.status === "fulfilled" ? searchedPlRes.value : [],
+    deezer:
+      deezerRes.status === "fulfilled"
+        ? deezerRes.value
+        : { tracks: [], relatedArtists: [] },
     expiresAt: now + RADIO_GRAPH_TTL_MS,
   };
   setSmallCache(radioBaseCache, videoId, entry, 30);
@@ -1259,7 +1387,7 @@ export async function getSmartTrackRadio(
     ...extraAnchors.map((id) => getTrackRadio(id, 12).catch(() => [] as Track[])),
   ]);
 
-  const { related, upNextPrimary, searchedPlaylists } = base;
+  const { related, upNextPrimary, searchedPlaylists, deezer } = base;
   const anchorRadios: Track[][] = anchorRes.filter((list) => list.length > 0);
 
   const skippedArtistKeys = new Set(
@@ -1267,6 +1395,42 @@ export async function getSmartTrackRadio(
   );
   const seedArtistKey = options.seedTrack?.artist ? primaryArtistKey(options.seedTrack.artist) : "";
   const tasteArtistWeights = options.tasteProfile?.artistWeights ?? {};
+
+  // Merge YouTube + Deezer related artists so clean non-YouTube siblings boost ranking & taste bridges
+  const mergedSimilarArtists: Array<{ name: string; id?: string }> = [];
+  const seenSimilarKeys = new Set<string>();
+  for (const a of [...related.similarArtists, ...deezer.relatedArtists]) {
+    const key = primaryArtistKey(a.name);
+    if (!key || seenSimilarKeys.has(key)) continue;
+    seenSimilarKeys.add(key);
+    mergedSimilarArtists.push(a);
+  }
+
+  // Build the expanded clean neighborhood to gate local playlist bridge injection (zero unrelated bleed)
+  const cleanNeighborhoodArtists = new Set<string>(seenSimilarKeys);
+  const ytRelatedArtistKeys = new Set<string>();
+  if (seedArtistKey) cleanNeighborhoodArtists.add(seedArtistKey);
+  for (const t of related.songs.slice(0, 12)) {
+    const key = primaryArtistKey(t.artist);
+    if (key) {
+      cleanNeighborhoodArtists.add(key);
+      ytRelatedArtistKeys.add(key);
+    }
+  }
+  for (const t of deezer.tracks) {
+    const key = primaryArtistKey(t.artist);
+    if (key) cleanNeighborhoodArtists.add(key);
+  }
+
+  const bridges = findResonantTasteBridges({
+    seedId: videoId,
+    seedTrack: options.seedTrack,
+    tasteProfile: options.tasteProfile,
+    cleanNeighborhoodArtists,
+    ytRelatedArtistKeys,
+    excludeIds: options.excludeIds,
+    skippedArtists: options.skippedArtists,
+  });
 
   // Rank and filter playlists BEFORE fetching their tracks so grab-bag dumps never enter the pool
   const mergedPlaylists = new Map<string, RelatedPlaylistMeta>();
@@ -1281,7 +1445,7 @@ export async function getSmartTrackRadio(
     .slice(0, 3)
     .map((entry) => entry.pl);
 
-  // Harvest top tracks from up to 5 clean similar artists, preferring any that overlap user taste
+  // Harvest top tracks from up to 4 clean similar artists, preferring any that overlap user taste
   const harvestedArtists = related.similarArtists
     .filter((a): a is { name: string; id: string } => {
       const key = primaryArtistKey(a.name);
@@ -1294,11 +1458,14 @@ export async function getSmartTrackRadio(
       const wb = tasteArtistWeights[primaryArtistKey(b.name)] ?? 0;
       return wb - wa;
     })
-    .slice(0, 5);
+    .slice(0, 4);
 
-  const [artistTrackResults, playlistTrackResults] = await Promise.all([
+  const [artistTrackResults, playlistTrackResults, tasteDiscoveryTracks] = await Promise.all([
     Promise.all(harvestedArtists.map((a) => fetchArtistTopTracksLite(a.id, a.name))),
     Promise.all(qualifiedPlaylists.map((pl) => fetchRadioPlaylistTracks(pl.id))),
+    bridges.discoverySeed
+      ? fetchBridgeDiscoverySongs(bridges.discoverySeed.sourceId)
+      : Promise.resolve<Track[]>([]),
   ]);
 
   const similarArtistTracks: Track[] = [];
@@ -1327,8 +1494,11 @@ export async function getSmartTrackRadio(
     playlistPools,
     upNextPrimary,
     anchorRadios,
-    similarArtists: related.similarArtists,
+    similarArtists: mergedSimilarArtists,
     similarArtistTracks,
+    externalRadioTracks: deezer.tracks,
+    tasteBridgeTracks: bridges.bridgeTracks,
+    tasteDiscoveryTracks,
     anchorArtists: options.anchorArtists,
     excludeIds: options.excludeIds,
     excludeTitleKeys: options.excludeTitleKeys,

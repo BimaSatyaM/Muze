@@ -1,6 +1,6 @@
 [package]
 name = "muze-desktop"
-version = "0.2.2"
+version = "0.2.3"
 description = "Muze Desktop Music Player"
 authors = ["Muze Contributors"]
 license = "MIT"
@@ -25,6 +25,7 @@ axum = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["native-tls", "stream", "gzip"] }
 bytes = "1"
 futures-util = "0.3"
+sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

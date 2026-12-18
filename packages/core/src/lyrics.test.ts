@@ -770,9 +770,61 @@ test("scorePlaylistTitle rejects generic/junk dumps and boosts focused mood play
   assert.equal(scorePlaylistTitle("Inglisshhh 🤓"), 0);
   assert.equal(scorePlaylistTitle("motivacion gym"), 0);
   assert.equal(scorePlaylistTitle("Top 100 Hits 2012"), 0);
-  assert.equal(scorePlaylistTitle("Best Wedding Songs"), 0);
+  assert.equal(scorePlaylistTitle("Mix - Gotye - Somebody That I Used To Know"), 0);
   assert.ok(scorePlaylistTitle("Late Night Heartbreak Indie") > 1.2);
   assert.ok(scorePlaylistTitle("bittersweet nostalgic 3am") > 1.2);
+});
+
+test("findResonantTasteBridges injects resonant playlist tracks and blocks unrelated genres", async () => {
+  const { buildRadioTasteProfile, findResonantTasteBridges } = await import("./radio.ts");
+  const mk = (id: string, title: string, artist: string): Track => ({
+    id: `ytmusic:${id}`,
+    sourceType: "ytmusic",
+    sourceId: id,
+    title,
+    artist,
+    durationSec: 220,
+    thumbnailUrl: "",
+  });
+
+  const taste = buildRadioTasteProfile({
+    playlists: [
+      {
+        id: "pl-daydreamin",
+        name: "Daydreamin",
+        createdAt: 1,
+        updatedAt: 1,
+        tracks: [
+          mk("hw1", "Heat Waves", "Glass Animals"),
+          mk("lhg1", "Let Her Go", "Passenger"),
+          mk("tnwm1", "The Night We Met", "Lord Huron"),
+          mk("tr1", "The Reason", "Hoobastank"),
+        ],
+      },
+    ],
+  });
+
+  // Resonates with Gotye via Glass Animals -> picks a non-YT-related discovery seed (Passenger / Lord Huron)
+  const gotyeBridges = findResonantTasteBridges({
+    seedId: "gotyeSeed",
+    seedTrack: { title: "Somebody That I Used To Know", artist: "Gotye" },
+    tasteProfile: taste,
+    cleanNeighborhoodArtists: new Set(["gotye", "glass animals", "foster the people"]),
+    ytRelatedArtistKeys: new Set(["glass animals", "adele"]),
+  });
+  assert.ok(gotyeBridges.bridgeTracks.length >= 3);
+  assert.ok(gotyeBridges.discoverySeed);
+  assert.notEqual(gotyeBridges.discoverySeed.artist, "Glass Animals");
+
+  // Unrelated Phonk seed -> zero resonance, zero bleed
+  const phonkBridges = findResonantTasteBridges({
+    seedId: "phonkSeed",
+    seedTrack: { title: "METAMORPHOSIS", artist: "INTERWORLD" },
+    tasteProfile: taste,
+    cleanNeighborhoodArtists: new Set(["interworld", "kordhell", "dvrst", "hensonn"]),
+  });
+  assert.equal(phonkBridges.bridgeTracks.length, 0);
+  assert.equal(phonkBridges.discoverySeed, undefined);
 });
 
 test("rankSmartRadioCandidates applies neighborhood-gated taste fusion, rejects knockoffs, and prevents unrelated genre bleed", async () => {

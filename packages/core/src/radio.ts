@@ -16,6 +16,7 @@ export interface RadioTasteCluster {
   name: string;
   artistKeys: string[];
   trackIds: string[];
+  sampleTracks?: Track[];
 }
 
 export interface RadioTasteProfile {
@@ -51,6 +52,9 @@ export interface SmartRadioRankingInput {
   anchorRadios: Track[][];
   similarArtists: Array<{ name: string; id?: string }>;
   similarArtistTracks?: Track[];
+  externalRadioTracks?: Track[];
+  tasteBridgeTracks?: Track[];
+  tasteDiscoveryTracks?: Track[];
   anchorArtists?: string[];
   excludeIds?: Iterable<string>;
   excludeTitleKeys?: Iterable<string>;
@@ -84,7 +88,7 @@ const KNOCKOFF_ARTIST_RE =
   /\b(tribute|karaoke|cover\s+band|audiogroove|hit\s+crew|vitamin\s+string|piano\s+tribute|kids\s*bop|kidz\s*bop|lullaby|sing2piano|backing\s+track|made\s+famous\s+by|originally\s+performed\s+by)\b/i;
 
 const JUNK_PLAYLIST_RE =
-  /\b(top\s*\d+|billboard|hits?\s*\d{2,4}|\d{4}s?\s*hits?|greatest\s*hits?|throwback\s*\d{2,4}|best\s*songs?\s*of|mega\s*mix|all\s*time\s*hits?|viral\s*\d*|tiktok|party\s*hits?|workout|gym\b|wedding|boda|motivaci[oó]n|ingl[eé]s+|inglis+h+|english\s+songs?|canciones\s*en\s*ingl[eé]s|m[uú]sica\s*en\s*ingl[eé]s|momentos|variadas?|misc\b|random\s*songs?|my\s*playlist|official\s+video|official\s+music\s+video|covers?\s+of|original\s+x\s+cover|memes?\b)\b|^mix\s*[-–:]|\band\s+(more|others?)\b/i;
+  /\b(top\s*\d+|billboard|hits?\s*\d{2,4}|\d{4}s?\s*hits?|greatest\s*hits?|throwback\s*\d{2,4}|best\s*songs?\s*of|mega\s*mix|all\s*time\s*hits?|party\s*hits?|workout|gym\b|motivaci[oó]n|ingl[eé]s+|inglis+h+|english\s+songs?|canciones\s*en\s*ingl[eé]s|m[uú]sica\s*en\s*ingl[eé]s|momentos|variadas?|misc\b|random\s*songs?|my\s*playlist|official\s+video|official\s+music\s+video|covers?\s+of|original\s+x\s+cover|memes?\b)\b|^mix\s*[-\u2013:]|\band\s+(more|others?)\b/i;
 
 const MOOD_PLAYLIST_RE =
   /\b(sad|heartbreak|breakup|break\s*up|melanchol|nostalg|midnight|mid\s*night|late\s*night|3\s*am|2\s*am|lonely|chill|indie|alt\b|alternative|acoustic|dreamy|bittersweet|vibe|vibes|mood|rainy|night\s*drive|driving|emotional|feels|cry|crying|soft|mellow|folk|bedroom|aesthetic|slow|ballad|comfort|yearning|overthinking|healing|shoegaze|post-punk|synthpop|ambient|lo-?fi|tranquil|depre|triste|viaje|galau|senja|santai|malam)\b/i;
@@ -109,7 +113,7 @@ export function scorePlaylistTitle(title: string, subtitle?: string): number {
   if (!cleanTitle) return 0.4;
   const combined = `${cleanTitle} ${subtitle ?? ""}`.trim();
   if (JUNK_PLAYLIST_RE.test(cleanTitle)) return 0;
-  if (/\b(wedding|tiktok|viral\s*\d{4}|top\s*100|billboard)\b/i.test(combined)) return 0;
+  if (/\b(top\s*100|billboard)\b/i.test(combined)) return 0;
   if (MOOD_PLAYLIST_RE.test(cleanTitle)) return 1.45;
   if (cleanTitle.length <= 4 || GENERIC_SHORT_TITLE_RE.test(cleanTitle)) return 0.35;
   // Emoji-stuffed grab-bags without mood keywords are usually personal mixed dumps
@@ -171,10 +175,33 @@ export function buildRadioTasteProfile(input: {
     }
 
     if (pl.tracks.length >= 3 && playlistClusters.length < 12) {
+      // Sample up to 10 artist-diverse tracks spread across the playlist for dual-source bridge injection
+      const sampleTracks: Track[] = [];
+      const seenSampleArtists = new Set<string>();
+      const step = Math.max(1, Math.floor(pl.tracks.length / 12));
+      for (let i = 0; i < pl.tracks.length && sampleTracks.length < 10; i += step) {
+        const t = pl.tracks[i];
+        if (!t?.sourceId) continue;
+        const ak = primaryArtistKey(t.artist);
+        if (ak && seenSampleArtists.has(ak)) continue;
+        if (ak) seenSampleArtists.add(ak);
+        sampleTracks.push(t);
+      }
+      if (sampleTracks.length < 6) {
+        for (const t of pl.tracks) {
+          if (sampleTracks.length >= 10) break;
+          if (!t?.sourceId || sampleTracks.some((x) => x.sourceId === t.sourceId)) continue;
+          const ak = primaryArtistKey(t.artist);
+          if (ak && seenSampleArtists.has(ak)) continue;
+          if (ak) seenSampleArtists.add(ak);
+          sampleTracks.push(t);
+        }
+      }
       playlistClusters.push({
         name: pl.name.slice(0, 60),
         artistKeys: clusterArtistKeys,
         trackIds: clusterTrackIds,
+        ...(sampleTracks.length > 0 ? { sampleTracks } : {}),
       });
     }
   }
@@ -277,11 +304,102 @@ interface CandidateEntry {
   relatedScore: number;
   upNextScore: number;
   similarHarvestScore: number;
+  externalScore: number;
+  tasteBridgeScore: number;
+  tasteDiscoveryScore: number;
   anchorSources: Set<string>;
   anchorScore: number;
   playlistHits: number;
   playlistScore: number;
   order: number;
+}
+
+export interface ResonantTasteBridges {
+  bridgeTracks: Track[];
+  discoverySeed?: Track;
+}
+
+export function findResonantTasteBridges(input: {
+  seedId: string;
+  seedTrack?: SmartRadioTrackMeta;
+  tasteProfile?: RadioTasteProfile;
+  cleanNeighborhoodArtists: ReadonlySet<string>;
+  ytRelatedArtistKeys?: ReadonlySet<string>;
+  excludeIds?: Iterable<string>;
+  skippedArtists?: Iterable<string>;
+}): ResonantTasteBridges {
+  const clusters = input.tasteProfile?.playlistClusters ?? [];
+  if (clusters.length === 0) return { bridgeTracks: [] };
+
+  const excluded = new Set<string>([input.seedId]);
+  for (const id of input.excludeIds ?? []) {
+    if (!id) continue;
+    excluded.add(id.startsWith("ytmusic:") ? id.slice("ytmusic:".length) : id);
+  }
+  const skipped = new Set<string>();
+  for (const raw of input.skippedArtists ?? []) {
+    const key = primaryArtistKey(raw);
+    if (key) skipped.add(key);
+  }
+
+  const seedArtistKey = input.seedTrack?.artist ? primaryArtistKey(input.seedTrack.artist) : "";
+  const seedScript = input.seedTrack
+    ? detectDominantScript(`${input.seedTrack.title} ${input.seedTrack.artist}`)
+    : null;
+
+  const resonant = clusters
+    .map((cluster) => {
+      const directSeed =
+        cluster.trackIds.includes(input.seedId) ||
+        Boolean(seedArtistKey && cluster.artistKeys.includes(seedArtistKey));
+      let overlap = 0;
+      for (const ak of cluster.artistKeys) {
+        if (input.cleanNeighborhoodArtists.has(ak)) overlap += 1;
+      }
+      const strength = (directSeed ? 3 : 0) + overlap * 1.5;
+      return { cluster, strength, qualifies: directSeed || overlap >= 1 };
+    })
+    .filter((entry) => entry.qualifies && (entry.cluster.sampleTracks?.length ?? 0) > 0)
+    .sort((a, b) => b.strength - a.strength)
+    .slice(0, 3);
+
+  if (resonant.length === 0) return { bridgeTracks: [] };
+
+  const bridgeTracks: Track[] = [];
+  const seenIds = new Set<string>();
+  const seenArtists = new Set<string>();
+
+  for (const { cluster } of resonant) {
+    for (const track of cluster.sampleTracks ?? []) {
+      if (!track?.sourceId || excluded.has(track.sourceId) || seenIds.has(track.sourceId)) continue;
+      const ak = primaryArtistKey(track.artist);
+      if (ak && (skipped.has(ak) || seenArtists.has(ak))) continue;
+      if (ak && ak === seedArtistKey) continue;
+      if (seedScript) {
+        const trackScript = detectDominantScript(`${track.title} ${track.artist}`);
+        if (trackScript && trackScript !== seedScript) continue;
+      }
+      seenIds.add(track.sourceId);
+      if (ak) seenArtists.add(ak);
+      bridgeTracks.push(track);
+      if (bridgeTracks.length >= 4) break;
+    }
+    if (bridgeTracks.length >= 4) break;
+  }
+
+  // Prefer a discovery seed whose artist is NOT already in YouTube's single-seed shelf
+  // so 1-hop getRelated actually introduces fresh tracks from the seed x taste intersection
+  const ytSet = input.ytRelatedArtistKeys;
+  const discoverySeed =
+    bridgeTracks.find((t) => {
+      const ak = primaryArtistKey(t.artist);
+      return Boolean(ak && ytSet && !ytSet.has(ak));
+    }) ?? bridgeTracks[0];
+
+  return {
+    bridgeTracks,
+    ...(discoverySeed ? { discoverySeed } : {}),
+  };
 }
 
 export function trackDedupKey(title: string, artist: string): string {
@@ -406,6 +524,9 @@ export function rankSmartRadioCandidates(input: SmartRadioRankingInput): Track[]
         relatedScore: 0,
         upNextScore: 0,
         similarHarvestScore: 0,
+        externalScore: 0,
+        tasteBridgeScore: 0,
+        tasteDiscoveryScore: 0,
         anchorSources: new Set<string>(),
         anchorScore: 0,
         playlistHits: 0,
@@ -454,6 +575,48 @@ export function rankSmartRadioCandidates(input: SmartRadioRankingInput): Track[]
       },
       true,
       similarSeen,
+    );
+  });
+
+  // Stream 2: Independent non-YouTube radio graph (Deezer) breaks YouTube's 1B-view video bias
+  const externalSeen = new Set<string>();
+  (input.externalRadioTracks ?? []).forEach((track, pos) => {
+    const w = 6.4 / (1 + pos * 0.08);
+    upsertEntry(
+      track,
+      (e) => {
+        e.externalScore = Math.max(e.externalScore, w);
+      },
+      true,
+      externalSeen,
+    );
+  });
+
+  // Stream 3a: Resonant local playlist bridge tracks (gated & capped under 35% familiarity)
+  const bridgeSeen = new Set<string>();
+  (input.tasteBridgeTracks ?? []).forEach((track, pos) => {
+    const w = 6.2 / (1 + pos * 0.08);
+    upsertEntry(
+      track,
+      (e) => {
+        e.tasteBridgeScore = Math.max(e.tasteBridgeScore, w);
+      },
+      false,
+      bridgeSeen,
+    );
+  });
+
+  // Stream 3b: Fresh 1-hop discovery from a resonant bridge track (outside user's library)
+  const discoverySeen = new Set<string>();
+  (input.tasteDiscoveryTracks ?? []).slice(0, 12).forEach((track, pos) => {
+    const w = 5.6 / (1 + pos * 0.1);
+    upsertEntry(
+      track,
+      (e) => {
+        e.tasteDiscoveryScore = Math.max(e.tasteDiscoveryScore, w);
+      },
+      false,
+      discoverySeen,
     );
   });
 
@@ -569,7 +732,14 @@ export function rankSmartRadioCandidates(input: SmartRadioRankingInput): Track[]
           ? Math.min(5.0, entry.anchorScore) + (entry.anchorSources.size > 1 ? 1.8 : 0)
           : 0;
 
-      const backing = directCoWatch + similarPart + anchorPart + (isAnchorArtist ? 1.4 : 0);
+      const backing =
+        directCoWatch +
+        similarPart +
+        entry.externalScore +
+        entry.tasteDiscoveryScore +
+        entry.tasteBridgeScore +
+        anchorPart +
+        (isAnchorArtist ? 1.4 : 0);
       let score = backing;
 
       // Smooth geometric-mean playlist fusion eliminates the discontinuous score cliff
@@ -587,20 +757,24 @@ export function rankSmartRadioCandidates(input: SmartRadioRankingInput): Track[]
 
       // Apply neighborhood-gated personal taste affinity (zero bleed for unrelated genres)
       let tasteBoost = 0;
-      let isFamiliar = false;
+      let isFamiliar = entry.tasteBridgeScore > 0;
       if (taste && entry.artistKey) {
         const artistWeight = tasteArtistWeights.get(entry.artistKey) ?? 0;
         const clusterStrength = resonantClusterArtists.get(entry.artistKey) ?? 0;
-        const passesVibeGate = neighborhoodArtists.has(entry.artistKey) || clusterStrength > 0;
+        const passesVibeGate =
+          neighborhoodArtists.has(entry.artistKey) ||
+          clusterStrength > 0 ||
+          entry.tasteBridgeScore > 0 ||
+          entry.tasteDiscoveryScore > 0;
         if (passesVibeGate) {
           if (artistWeight > 0) {
-            tasteBoost += artistWeight * 3.4;
+            tasteBoost += artistWeight * (entry.tasteBridgeScore > 0 ? 1.6 : 3.4);
           }
           if (clusterStrength > 0) {
             tasteBoost += clusterStrength * 1.8;
           }
           if (favoriteTrackIds.has(entry.track.sourceId)) {
-            tasteBoost += 1.0;
+            tasteBoost += entry.tasteBridgeScore > 0 ? 0.5 : 1.0;
             isFamiliar = true;
           } else if (artistWeight >= 0.45) {
             isFamiliar = true;
@@ -609,11 +783,14 @@ export function rankSmartRadioCandidates(input: SmartRadioRankingInput): Track[]
       }
       score += tasteBoost;
 
-      // Mild anti-hub damper for generic co-watch mega-hits lacking artist, mood, or taste support
+      // Mild anti-hub damper for generic co-watch mega-hits lacking artist, external, mood, or taste support
       const isGenericCoWatchOnly =
         directCoWatch > 0 &&
         !isSimilarArtist &&
         entry.similarHarvestScore === 0 &&
+        entry.externalScore === 0 &&
+        entry.tasteBridgeScore === 0 &&
+        entry.tasteDiscoveryScore === 0 &&
         entry.playlistScore < 0.8 &&
         anchorPart === 0 &&
         tasteBoost === 0;

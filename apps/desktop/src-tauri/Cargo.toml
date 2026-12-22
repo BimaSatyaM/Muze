@@ -1,6 +1,6 @@
 [package]
 name = "muze-desktop"
-version = "0.2.5"
+version = "0.2.6"
 description = "Muze Desktop Music Player"
 authors = ["Muze Contributors"]
 license = "MIT"

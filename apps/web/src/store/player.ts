@@ -106,6 +106,9 @@ interface PlayerState {
   ytMusicAccount: YtMusicAccountProfile | null;
   ytMusicLastSyncedAt: number | null;
   spicyLyricsKey: string;
+  lastSeenVersion: string | null;
+  hideChangelogOnLaunch: boolean;
+  whatsNewOpen: boolean;
 
   playTrack: (track: Track, queue?: Track[], context?: QueueContext | null) => void;
   playQueue: (tracks: Track[], options?: { shuffle?: boolean; context?: QueueContext | null }) => void;
@@ -155,6 +158,9 @@ interface PlayerState {
   setYtMusicAuth: (signedIn: boolean, account?: YtMusicAccountProfile | null) => void;
   mergeYtMusicLibrary: (sync: YtMusicLibrarySync) => { addedLikes: number; syncedPlaylists: number };
   setSpicyLyricsKey: (key: string) => void;
+  setHideChangelogOnLaunch: (hide: boolean) => void;
+  setWhatsNewOpen: (open: boolean) => void;
+  markVersionSeen: (version: string) => void;
 }
 
 function makePlaylistId(): string {
@@ -373,6 +379,9 @@ export const usePlayerStore = create<PlayerState>()(
       ytMusicAccount: null,
       ytMusicLastSyncedAt: null,
       spicyLyricsKey: "",
+      lastSeenVersion: null,
+      hideChangelogOnLaunch: false,
+      whatsNewOpen: false,
 
       playTrack: (rawTrack, queue, context) => {
         const track = normalizeTrack(rawTrack);
@@ -973,6 +982,9 @@ export const usePlayerStore = create<PlayerState>()(
         set({ audioQuality: next });
       },
       setDiscordRpcEnabled: (discordRpcEnabled) => set({ discordRpcEnabled }),
+      setHideChangelogOnLaunch: (hideChangelogOnLaunch) => set({ hideChangelogOnLaunch }),
+      setWhatsNewOpen: (whatsNewOpen) => set({ whatsNewOpen }),
+      markVersionSeen: (lastSeenVersion) => set({ lastSeenVersion }),
       setYtMusicAuth: (signedIn, account) =>
         set((s) => ({
           ytMusicSignedIn: signedIn,
@@ -1211,6 +1223,12 @@ export const usePlayerStore = create<PlayerState>()(
           isLoading: false,
           error: null,
           accountModalOpen: false,
+          whatsNewOpen: false,
+          lastSeenVersion:
+            typeof saved.lastSeenVersion === "string" && saved.lastSeenVersion.trim()
+              ? saved.lastSeenVersion.trim()
+              : null,
+          hideChangelogOnLaunch: saved.hideChangelogOnLaunch === true,
           likedTracks,
           recentlyPlayed,
           recentCollections,
@@ -1257,6 +1275,8 @@ export const usePlayerStore = create<PlayerState>()(
           ytMusicAccount: state.ytMusicAccount,
           ytMusicLastSyncedAt: state.ytMusicLastSyncedAt,
           spicyLyricsKey: state.spicyLyricsKey,
+          lastSeenVersion: state.lastSeenVersion,
+          hideChangelogOnLaunch: state.hideChangelogOnLaunch,
           volume: state.volume,
         };
       },

@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from "react";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { CURRENT_APP_VERSION } from "@muze/core";
 import { DesktopWindowControls, isTauriDesktopWindow } from "./components/DesktopWindowControls.tsx";
 import { HomeIcon, LibraryIcon, SearchIcon, SettingsIcon, UserIcon } from "./components/Icons.tsx";
 import { NowPlayingPanel } from "./components/NowPlayingPanel.tsx";
@@ -23,6 +24,11 @@ const AccountModal = lazy(() =>
 const UpdateNotice = lazy(() =>
   import("./components/UpdateNotice.tsx").then((m) => ({
     default: m.UpdateNotice,
+  })),
+);
+const WhatsNewModal = lazy(() =>
+  import("./components/WhatsNewModal.tsx").then((m) => ({
+    default: m.WhatsNewModal,
   })),
 );
 const FullscreenLyricsOverlay = lazy(() =>
@@ -289,6 +295,11 @@ function Shell() {
 
       if (e.key === "Escape") {
         const state = usePlayerStore.getState();
+        if (state.whatsNewOpen) {
+          state.markVersionSeen(CURRENT_APP_VERSION);
+          state.setWhatsNewOpen(false);
+          return;
+        }
         if (state.accountModalOpen) {
           state.setAccountModalOpen(false);
           return;
@@ -391,6 +402,9 @@ function Shell() {
           )}
           <Suspense fallback={null}>
             <UpdateNotice />
+          </Suspense>
+          <Suspense fallback={null}>
+            <WhatsNewModal />
           </Suspense>
           <PlayerDock />
           {!fullscreenLyricsOpen && (

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { requiresYtMusicAccount } from "@muze/core";
+import { CURRENT_APP_VERSION, requiresYtMusicAccount } from "@muze/core";
 import { CheckIcon, ChevronDownIcon, LockIcon } from "../components/Icons.tsx";
 import { triggerDesktopUpdateCheck } from "../components/UpdateNotice.tsx";
 import { checkDesktopUpdate, isDesktopInProcess } from "../lib/api.ts";
@@ -51,6 +51,7 @@ export function SettingsPage() {
   const ytMusicSignedIn = usePlayerStore((s) => s.ytMusicSignedIn);
   const autoplay = usePlayerStore((s) => s.autoplay);
   const discordRpcEnabled = usePlayerStore((s) => s.discordRpcEnabled);
+  const hideChangelogOnLaunch = usePlayerStore((s) => s.hideChangelogOnLaunch);
   const likedTracks = usePlayerStore((s) => s.likedTracks);
   const playlists = usePlayerStore((s) => s.playlists);
   const recentlyPlayed = usePlayerStore((s) => s.recentlyPlayed);
@@ -64,6 +65,8 @@ export function SettingsPage() {
   const setAccountModalOpen = usePlayerStore((s) => s.setAccountModalOpen);
   const setAutoplay = usePlayerStore((s) => s.setAutoplay);
   const setDiscordRpcEnabled = usePlayerStore((s) => s.setDiscordRpcEnabled);
+  const setHideChangelogOnLaunch = usePlayerStore((s) => s.setHideChangelogOnLaunch);
+  const setWhatsNewOpen = usePlayerStore((s) => s.setWhatsNewOpen);
   const clearRecentlyPlayed = usePlayerStore((s) => s.clearRecentlyPlayed);
 
   const [qualityAuthNotice, setQualityAuthNotice] = useState<string | null>(null);
@@ -491,42 +494,66 @@ export function SettingsPage() {
         </div>
       </section>
 
-      {isDesktopApp && (
-        <section className="flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <h2 className="text-base font-semibold text-[var(--text-primary)]">App updates</h2>
-              <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                {updateCheckMsg ?? "Muze checks GitHub Releases automatically when you open the app."}
-              </p>
-            </div>
+      <section className="flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <h2 className="text-base font-semibold text-[var(--text-primary)]">
+              App updates <span className="ml-1.5 font-mono text-xs font-normal text-[var(--text-secondary)]">v{CURRENT_APP_VERSION}</span>
+            </h2>
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+              {updateCheckMsg ??
+                (isDesktopApp
+                  ? "Muze checks GitHub Releases automatically when you open the app."
+                  : "View recent changes and release highlights.")}
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-4">
             <button
               type="button"
-              disabled={checkingUpdate}
-              onClick={async () => {
-                setCheckingUpdate(true);
-                setUpdateCheckMsg(null);
-                try {
-                  const res = await checkDesktopUpdate();
-                  if (!res) {
-                    setUpdateCheckMsg("Could not check for updates right now.");
-                  } else if (res.updateAvailable) {
-                    setUpdateCheckMsg(`Update v${res.latestVersion} is ready to install.`);
-                    triggerDesktopUpdateCheck(res);
-                  } else {
-                    setUpdateCheckMsg(`You are on the latest version (v${res.currentVersion}).`);
-                  }
-                } finally {
-                  setCheckingUpdate(false);
-                }
-              }}
-              className="shrink-0 text-sm font-semibold text-[var(--primary)] transition-opacity hover:opacity-80 disabled:opacity-50"
+              onClick={() => setWhatsNewOpen(true)}
+              className="text-sm font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
             >
-              {checkingUpdate ? "Checking..." : "Check for updates"}
+              What&apos;s new
             </button>
+            {isDesktopApp && (
+              <button
+                type="button"
+                disabled={checkingUpdate}
+                onClick={async () => {
+                  setCheckingUpdate(true);
+                  setUpdateCheckMsg(null);
+                  try {
+                    const res = await checkDesktopUpdate();
+                    if (!res) {
+                      setUpdateCheckMsg("Could not check for updates right now.");
+                    } else if (res.updateAvailable) {
+                      setUpdateCheckMsg(`Update v${res.latestVersion} is ready to install.`);
+                      triggerDesktopUpdateCheck(res);
+                    } else {
+                      setUpdateCheckMsg(`You are on the latest version (v${res.currentVersion}).`);
+                    }
+                  } finally {
+                    setCheckingUpdate(false);
+                  }
+                }}
+                className="text-sm font-semibold text-[var(--primary)] transition-opacity hover:opacity-80 disabled:opacity-50"
+              >
+                {checkingUpdate ? "Checking..." : "Check for updates"}
+              </button>
+            )}
           </div>
-        </section>
-      )}
+        </div>
+
+        <label className="inline-flex cursor-pointer items-center gap-2.5 self-start select-none text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+          <input
+            type="checkbox"
+            checked={!hideChangelogOnLaunch}
+            onChange={(e) => setHideChangelogOnLaunch(!e.target.checked)}
+            className="h-4 w-4 cursor-pointer rounded accent-[var(--primary)]"
+          />
+          <span>Show changelog on first open after updating</span>
+        </label>
+      </section>
       </div>
     </div>
   );

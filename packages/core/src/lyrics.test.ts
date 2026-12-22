@@ -1032,3 +1032,23 @@ test("enableShuffleOnQueue, insertManualQueueTrack, and disableShuffleOnQueue pr
     ["p0", "m1", "m2", "p1", "p2", "p3", "p4"],
   );
 });
+
+test("getChangelogEntriesSince returns every release between previousVersion and currentVersion", async () => {
+  const { CURRENT_APP_VERSION, getChangelogEntriesSince } = await import("./changelog.ts");
+
+  const multiHop = getChangelogEntriesSince("0.2.3", "0.2.6");
+  assert.deepEqual(
+    multiHop.map((r) => r.version),
+    ["0.2.6", "0.2.5", "0.2.4"],
+  );
+
+  const singleHop = getChangelogEntriesSince("0.2.5", "0.2.6");
+  assert.deepEqual(
+    singleHop.map((r) => r.version),
+    ["0.2.6"],
+  );
+
+  const firstRun = getChangelogEntriesSince(null, CURRENT_APP_VERSION);
+  assert.equal(firstRun.length, 1);
+  assert.equal(firstRun[0]?.version, CURRENT_APP_VERSION);
+});

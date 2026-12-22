@@ -72,6 +72,7 @@ function formatMegabytes(bytes: number): string {
 
 export function UpdateNotice() {
   const nowPlayingOpen = usePlayerStore((s) => s.nowPlayingOpen);
+  const whatsNewOpen = usePlayerStore((s) => s.whatsNewOpen);
   const [info, setInfo] = useState<DesktopUpdateInfo | null>(null);
   const [dismissed, setDismissed] = useState(false);
   const [status, setStatus] = useState<DesktopUpdateInstallStatus | null>(null);
@@ -136,7 +137,7 @@ export function UpdateNotice() {
 
   const sections = useMemo(() => (info ? parseReleaseChangelog(info.notes) : []), [info]);
 
-  if (!info || !info.updateAvailable || dismissed) return null;
+  if (!info || !info.updateAvailable || dismissed || whatsNewOpen) return null;
 
   const isBusy =
     status?.phase === "downloading" ||

@@ -396,7 +396,7 @@ function Shell() {
           {!fullscreenLyricsOpen && (
             <nav
               aria-label="Mobile navigation"
-              className="fixed inset-x-0 bottom-0 z-40 grid h-[64px] grid-cols-5 items-center border-t border-[var(--border)] bg-[var(--bg-main)] px-1 pb-[env(safe-area-inset-bottom)] md:hidden"
+              className="fixed inset-x-0 bottom-0 z-40 grid h-[64px] grid-cols-5 items-center border-t border-[var(--panel-edge)] bg-[var(--bg-main)] px-1 pb-[env(safe-area-inset-bottom)] md:hidden"
             >
               <NavLink
                 to="/"

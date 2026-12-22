@@ -478,8 +478,8 @@ pub async fn download_and_launch_installer(
         return;
     }
 
-    // Give the UI one beat to paint "Installing & restarting..." before closing so NSIS can replace the exe
-    tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+    // Give the UI a brief moment to paint "Installing & restarting..." then exit so NSIS replaces the binary cleanly
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     if let Some(app) = app_handle {
         app.exit(0);
     } else {
@@ -489,29 +489,10 @@ pub async fn download_and_launch_installer(
 
 #[cfg(windows)]
 fn launch_silent_upgrade_and_relaunch(installer_path: &Path) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-
-    let current_exe = std::env::current_exe()
-        .map_err(|err| format!("Could not resolve current Muze executable: {err}"))?;
-
-    let installer_str = installer_path
-        .to_str()
-        .ok_or_else(|| "Installer path is not valid UTF-8".to_string())?;
-    let exe_str = current_exe
-        .to_str()
-        .ok_or_else(|| "Executable path is not valid UTF-8".to_string())?;
-
-    // Wait 1s for Muze to release file locks, run NSIS silent per-user upgrade, then relaunch Muze
-    let script = format!(
-        "ping 127.0.0.1 -n 2 > nul & start \"\" /wait \"{installer_str}\" /S & start \"\" \"{exe_str}\""
-    );
-
-    std::process::Command::new("cmd.exe")
-        .args(["/C", &script])
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+    // Use Tauri NSIS native updater flags directly (zero cmd.exe / console window):
+    // /P = passive progress bar (auto-closes), /UPDATE = in-place upgrade, /R = relaunch Muze after install
+    std::process::Command::new(installer_path)
+        .args(["/P", "/UPDATE", "/R"])
         .spawn()
         .map_err(|err| format!("Could not launch installer: {err}"))?;
     Ok(())

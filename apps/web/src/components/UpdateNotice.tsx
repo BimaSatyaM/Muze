@@ -174,7 +174,7 @@ export function UpdateNotice() {
     <aside
       role="status"
       aria-live="polite"
-      className={`fixed bottom-24 z-40 w-[min(370px,calc(100vw-32px))] rounded-2xl border border-[var(--border)] bg-[var(--bg-elevated)] p-4 text-[var(--text-primary)] shadow-[0_12px_32px_rgba(0,0,0,0.3)] transition-[right] duration-300 ${
+      className={`fixed bottom-[152px] z-[60] w-[min(370px,calc(100vw-32px))] rounded-2xl border border-[var(--panel-edge)] bg-[var(--panel-solid)] p-4 text-[var(--text-primary)] shadow-[var(--glass-shadow)] transition-[right] duration-300 md:bottom-[124px] ${
         nowPlayingOpen ? "right-4 lg:right-[364px]" : "right-4 md:right-6"
       }`}
     >
@@ -242,7 +242,7 @@ export function UpdateNotice() {
               </span>
             )}
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-input)]">
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--track)]">
             <div
               className="h-full rounded-full bg-[var(--primary)] transition-[width] duration-200"
               style={{

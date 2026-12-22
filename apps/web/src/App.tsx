@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from "react";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DesktopWindowControls, isTauriDesktopWindow } from "./components/DesktopWindowControls.tsx";
+import { HomeIcon, LibraryIcon, SearchIcon, SettingsIcon, UserIcon } from "./components/Icons.tsx";
 import { NowPlayingPanel } from "./components/NowPlayingPanel.tsx";
 import { PlayerDock } from "./components/PlayerDock.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
@@ -355,35 +356,10 @@ function Shell() {
           <Sidebar />
 
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-            <nav
-              aria-label="Mobile navigation"
-              className="flex items-center gap-5 px-6 pt-4 text-sm font-semibold md:hidden"
-            >
-              <NavLink to="/" end className={({ isActive }) => (isActive ? "text-[var(--primary)]" : "text-[var(--text-secondary)]")}>
-                Home
-              </NavLink>
-              <NavLink to="/search" className={({ isActive }) => (isActive ? "text-[var(--primary)]" : "text-[var(--text-secondary)]")}>
-                Search
-              </NavLink>
-              <NavLink to="/library" className={({ isActive }) => (isActive ? "text-[var(--primary)]" : "text-[var(--text-secondary)]")}>
-                Library
-              </NavLink>
-              <NavLink to="/settings" className={({ isActive }) => (isActive ? "text-[var(--primary)]" : "text-[var(--text-secondary)]")}>
-                Settings
-              </NavLink>
-              <button
-                type="button"
-                onClick={() => usePlayerStore.getState().setAccountModalOpen(true)}
-                className="ml-auto text-[var(--text-secondary)] transition-colors hover:text-[var(--primary)]"
-              >
-                {ytMusicSignedIn ? ytMusicAccount?.name || "Account" : "Sign in"}
-              </button>
-            </nav>
-
             <main
               ref={mainRef}
               style={{ contain: "layout style" }}
-              className="min-w-0 flex-1 overflow-y-auto"
+              className="min-w-0 flex-1 overflow-y-auto pb-20 md:pb-0"
             >
               <Suspense fallback={<PageRouteFallback />}>
                 <Routes>
@@ -396,6 +372,7 @@ function Shell() {
                   <Route path="/profile/:id" element={<ProfilePage />} />
                   <Route path="/now-playing" element={<Navigate to="/" replace />} />
                   <Route path="/settings" element={<SettingsPage />} />
+                  <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>
               </Suspense>
             </main>
@@ -416,6 +393,68 @@ function Shell() {
             <UpdateNotice />
           </Suspense>
           <PlayerDock />
+          {!fullscreenLyricsOpen && (
+            <nav
+              aria-label="Mobile navigation"
+              className="fixed inset-x-0 bottom-0 z-40 grid h-[64px] grid-cols-5 items-center border-t border-[var(--border)] bg-[var(--bg-main)] px-1 pb-[env(safe-area-inset-bottom)] md:hidden"
+            >
+              <NavLink
+                to="/"
+                end
+                className={({ isActive }) =>
+                  `flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium transition-colors ${
+                    isActive ? "text-[var(--primary)]" : "text-[var(--text-secondary)]"
+                  }`
+                }
+              >
+                <HomeIcon className="h-5 w-5" />
+                <span>Home</span>
+              </NavLink>
+              <NavLink
+                to="/search"
+                className={({ isActive }) =>
+                  `flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium transition-colors ${
+                    isActive ? "text-[var(--primary)]" : "text-[var(--text-secondary)]"
+                  }`
+                }
+              >
+                <SearchIcon className="h-5 w-5" />
+                <span>Search</span>
+              </NavLink>
+              <NavLink
+                to="/library"
+                className={({ isActive }) =>
+                  `flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium transition-colors ${
+                    isActive ? "text-[var(--primary)]" : "text-[var(--text-secondary)]"
+                  }`
+                }
+              >
+                <LibraryIcon className="h-5 w-5" />
+                <span>Library</span>
+              </NavLink>
+              <NavLink
+                to="/settings"
+                className={({ isActive }) =>
+                  `flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium transition-colors ${
+                    isActive ? "text-[var(--primary)]" : "text-[var(--text-secondary)]"
+                  }`
+                }
+              >
+                <SettingsIcon className="h-5 w-5" />
+                <span>Settings</span>
+              </NavLink>
+              <button
+                type="button"
+                onClick={() => usePlayerStore.getState().setAccountModalOpen(true)}
+                className="flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--primary)]"
+              >
+                <UserIcon className="h-5 w-5" />
+                <span className="max-w-[64px] truncate">
+                  {ytMusicSignedIn ? ytMusicAccount?.name || "Account" : "Sign in"}
+                </span>
+              </button>
+            </nav>
+          )}
           {seasonalTheme !== "off" && (
             <Suspense fallback={null}>
               <SeasonalEffectsLayer />

@@ -1097,6 +1097,7 @@ export function DockSeasonalPatches({ season }: { season: Exclude<ActiveSeason, 
 export function DockSeasonalRim() {
   const seasonalTheme = usePlayerStore((s) => s.seasonalTheme);
   const theme = usePlayerStore((s) => s.theme);
+  const fullscreenLyricsOpen = usePlayerStore((s) => s.fullscreenLyricsOpen);
   const activeSeason = resolveActiveSeason(seasonalTheme);
 
   if (!activeSeason) return null;
@@ -1107,7 +1108,9 @@ export function DockSeasonalRim() {
     return (
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed right-[28px] bottom-[99px] left-[28px] z-[51] h-[11px] select-none md:bottom-[103px]"
+        className={`pointer-events-none fixed right-[24px] left-[24px] z-[51] h-[11px] select-none md:right-[28px] md:bottom-[103px] md:left-[28px] ${
+          fullscreenLyricsOpen ? "hidden lg:block" : "bottom-[141px]"
+        }`}
       >
         <svg
           viewBox="0 0 1200 12"

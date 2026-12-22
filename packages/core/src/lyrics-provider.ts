@@ -208,7 +208,7 @@ async function queryLrclib(q: LyricsQuery): Promise<LyricsData | null> {
   }
   try {
     const res = await engineFetch(`https://lrclib.net/api/get?${params}`, {
-      headers: { "User-Agent": "Muze/0.2.3 (https://github.com/BimaSatyaM/Muze)" },
+      headers: { "User-Agent": "Muze/0.2.4 (https://github.com/BimaSatyaM/Muze)" },
       signal: AbortSignal.timeout(4500),
     });
     if (!res.ok) return null;

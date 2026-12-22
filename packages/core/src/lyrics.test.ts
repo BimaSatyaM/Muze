@@ -931,3 +931,104 @@ test("rankSmartRadioCandidates applies neighborhood-gated taste fusion, rejects 
   assert.notEqual(phonkRanked[0]?.sourceId, "hc1");
   assert.notEqual(phonkRanked[1]?.sourceId, "hc1");
 });
+
+test("shuffleTracksSpaced avoids consecutive duplicate artists and preserves all tracks", async () => {
+  const { shuffleTracksSpaced } = await import("./queue.ts");
+  const mk = (id: string, artist: string): Track => ({
+    id: `ytmusic:${id}`,
+    sourceType: "ytmusic",
+    sourceId: id,
+    title: `Song ${id}`,
+    artist,
+    durationSec: 200,
+    thumbnailUrl: "",
+  });
+
+  const input = [
+    mk("a1", "Adele"),
+    mk("a2", "Adele"),
+    mk("a3", "Adele"),
+    mk("b1", "Gotye"),
+    mk("c1", "Lorde"),
+    mk("d1", "Passenger"),
+  ];
+  const shuffled = shuffleTracksSpaced(input, "Adele", () => 0.42);
+  assert.equal(shuffled.length, input.length);
+  assert.deepEqual(
+    shuffled.map((t) => t.id).sort(),
+    input.map((t) => t.id).sort(),
+  );
+  assert.notEqual(shuffled[0]?.artist, "Adele");
+  for (let i = 1; i < shuffled.length; i++) {
+    assert.notEqual(shuffled[i]?.artist, shuffled[i - 1]?.artist);
+  }
+});
+
+test("enableShuffleOnQueue, insertManualQueueTrack, and disableShuffleOnQueue preserve Spotify Next in Queue semantics", async () => {
+  const { disableShuffleOnQueue, enableShuffleOnQueue, insertManualQueueTrack } = await import(
+    "./queue.ts"
+  );
+  const mk = (id: string, artist: string): Track => ({
+    id: `ytmusic:${id}`,
+    sourceType: "ytmusic",
+    sourceId: id,
+    title: `Song ${id}`,
+    artist,
+    durationSec: 200,
+    thumbnailUrl: "",
+  });
+
+  const base = [
+    mk("p0", "Artist 0"),
+    mk("p1", "Artist 1"),
+    mk("p2", "Artist 2"),
+    mk("p3", "Artist 3"),
+    mk("p4", "Artist 4"),
+  ];
+
+  // Add two manual tracks while playing p0 -> FIFO right after p0, before p1..p4
+  const afterM1 = insertManualQueueTrack(base, 0, 0, mk("m1", "Manual 1"));
+  const afterM2 = insertManualQueueTrack(
+    afterM1.queue,
+    0,
+    afterM1.manualQueueCount,
+    mk("m2", "Manual 2"),
+  );
+  assert.equal(afterM2.manualQueueCount, 2);
+  assert.deepEqual(
+    afterM2.queue.slice(0, 4).map((t) => t.sourceId),
+    ["p0", "m1", "m2", "p1"],
+  );
+
+  // Turning shuffle ON keeps p0 + [m1, m2] pinned at the front and shuffles only p1..p4
+  const shuffled = enableShuffleOnQueue(
+    afterM2.queue,
+    0,
+    afterM2.manualQueueCount,
+    () => 0.17,
+  );
+  assert.equal(shuffled.manualQueueCount, 2);
+  assert.deepEqual(
+    shuffled.queue.slice(0, 3).map((t) => t.sourceId),
+    ["p0", "m1", "m2"],
+  );
+  assert.deepEqual(
+    shuffled.queue
+      .slice(3)
+      .map((t) => t.sourceId)
+      .sort(),
+    ["p1", "p2", "p3", "p4"],
+  );
+
+  // Turning shuffle OFF keeps [m1, m2] pinned and restores p1..p4 in original order
+  const restored = disableShuffleOnQueue(
+    shuffled.queue,
+    0,
+    shuffled.manualQueueCount,
+    shuffled.unshuffledQueue,
+  );
+  assert.deepEqual(
+    restored.queue.map((t) => t.sourceId),
+    ["p0", "m1", "m2", "p1", "p2", "p3", "p4"],
+  );
+});

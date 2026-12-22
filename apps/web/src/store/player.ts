@@ -2,12 +2,17 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import {
   DEFAULT_AUDIO_QUALITY,
+  clampManualQueueCount,
+  disableShuffleOnQueue,
+  enableShuffleOnQueue,
+  insertManualQueueTrack,
   normalizeAudioQuality,
   normalizeSeasonalTheme,
   primaryArtistKey,
   requiresYtMusicAccount,
   resolveActiveSeason,
   selectTasteSeeds,
+  shuffleTracksSpaced,
   upgradeThumbnailUrl,
   type ActiveSeason,
   type AudioQuality,
@@ -66,6 +71,8 @@ export interface ForYouSnapshot {
 interface PlayerState {
   queue: Track[];
   queueIndex: number;
+  manualQueueCount: number;
+  unshuffledQueue: Track[] | null;
   queueContext: QueueContext | null;
   currentTrack: Track | null;
   isPlaying: boolean;
@@ -331,6 +338,8 @@ export const usePlayerStore = create<PlayerState>()(
     (set, get) => ({
       queue: [],
       queueIndex: -1,
+      manualQueueCount: 0,
+      unshuffledQueue: null,
       queueContext: null,
       currentTrack: null,
       isPlaying: false,
@@ -368,11 +377,22 @@ export const usePlayerStore = create<PlayerState>()(
       playTrack: (rawTrack, queue, context) => {
         const track = normalizeTrack(rawTrack);
         const state = get();
-        const nextQueue = (queue && queue.length > 0 ? queue : [track]).map(normalizeTrack);
-        const idx = Math.max(
+        const baseQueue = (queue && queue.length > 0 ? queue : [track]).map(normalizeTrack);
+        let nextQueue = baseQueue;
+        let idx = Math.max(
           0,
-          nextQueue.findIndex((t) => t.id === track.id),
+          baseQueue.findIndex((t) => t.id === track.id),
         );
+        let unshuffledQueue: Track[] | null = null;
+
+        // When shuffle is already active, put the chosen song first and deterministically shuffle the rest
+        if (state.shuffle && baseQueue.length > 2) {
+          const rest = baseQueue.filter((_, i) => i !== idx);
+          nextQueue = [track, ...shuffleTracksSpaced(rest, track.artist)];
+          idx = 0;
+          unshuffledQueue = baseQueue;
+        }
+
         const recent = [
           track,
           ...state.recentlyPlayed.filter((t) => t.id !== track.id),
@@ -400,6 +420,8 @@ export const usePlayerStore = create<PlayerState>()(
         set({
           queue: nextQueue,
           queueIndex: idx,
+          manualQueueCount: 0,
+          unshuffledQueue,
           queueContext: context ?? null,
           currentTrack: track,
           isPlaying: true,
@@ -415,11 +437,11 @@ export const usePlayerStore = create<PlayerState>()(
 
       playQueue: (tracks, options) => {
         if (tracks.length === 0) return;
-        const shuffle = options?.shuffle ?? false;
-        const idx = shuffle ? Math.floor(Math.random() * tracks.length) : 0;
+        const shouldShuffle = options?.shuffle ?? get().shuffle;
+        const idx = shouldShuffle ? Math.floor(Math.random() * tracks.length) : 0;
         const startTrack = tracks[idx];
         if (!startTrack) return;
-        set({ shuffle });
+        set({ shuffle: shouldShuffle });
         get().playTrack(startTrack, tracks, options?.context ?? null);
       },
 
@@ -427,6 +449,13 @@ export const usePlayerStore = create<PlayerState>()(
         const state = get();
         const target = state.queue[index];
         if (!target) return;
+        const safeManual = clampManualQueueCount(
+          state.queue.length,
+          state.queueIndex,
+          state.manualQueueCount,
+        );
+        const nextManual =
+          index > state.queueIndex ? Math.max(0, safeManual - (index - state.queueIndex)) : 0;
         const recent = [
           target,
           ...state.recentlyPlayed.filter((t) => t.id !== target.id),
@@ -438,6 +467,7 @@ export const usePlayerStore = create<PlayerState>()(
         );
         set({
           queueIndex: index,
+          manualQueueCount: nextManual,
           currentTrack: target,
           isPlaying: true,
           isLoading: true,
@@ -471,6 +501,8 @@ export const usePlayerStore = create<PlayerState>()(
             return {
               queue: [track],
               queueIndex: 0,
+              manualQueueCount: 0,
+              unshuffledQueue: null,
               currentTrack: track,
               isPlaying: true,
               isLoading: true,
@@ -481,23 +513,44 @@ export const usePlayerStore = create<PlayerState>()(
               forYouSnapshot,
             };
           }
-          const alreadyInQueue = s.queue.some((t, idx) => idx >= s.queueIndex && t.id === track.id);
-          if (alreadyInQueue) return s;
-          return { queue: [...s.queue, track] };
+          const inserted = insertManualQueueTrack(
+            s.queue,
+            s.queueIndex,
+            s.manualQueueCount,
+            track,
+          );
+          return {
+            queue: inserted.queue,
+            manualQueueCount: inserted.manualQueueCount,
+          };
         }),
 
       removeFromQueue: (index) =>
         set((s) => {
           if (index < 0 || index >= s.queue.length) return s;
+          const safeManual = clampManualQueueCount(
+            s.queue.length,
+            s.queueIndex,
+            s.manualQueueCount,
+          );
           const nextQueue = s.queue.filter((_, idx) => idx !== index);
+          const removedFromManual = index > s.queueIndex && index <= s.queueIndex + safeManual;
+          const nextManual = removedFromManual ? Math.max(0, safeManual - 1) : safeManual;
+
           if (index < s.queueIndex) {
-            return { queue: nextQueue, queueIndex: s.queueIndex - 1 };
+            return {
+              queue: nextQueue,
+              queueIndex: s.queueIndex - 1,
+              manualQueueCount: nextManual,
+            };
           }
           if (index === s.queueIndex) {
             if (nextQueue.length === 0) {
               return {
                 queue: [],
                 queueIndex: -1,
+                manualQueueCount: 0,
+                unshuffledQueue: null,
                 queueContext: null,
                 currentTrack: null,
                 isPlaying: false,
@@ -506,16 +559,18 @@ export const usePlayerStore = create<PlayerState>()(
             }
             const nextIdx = Math.min(index, nextQueue.length - 1);
             const nextTrack = nextQueue[nextIdx];
+            const consumedManual = nextIdx === index && safeManual > 0;
             return {
               queue: nextQueue,
               queueIndex: nextIdx,
+              manualQueueCount: consumedManual ? Math.max(0, safeManual - 1) : 0,
               currentTrack: nextTrack,
               isPlaying: true,
               isLoading: true,
               error: null,
             };
           }
-          return { queue: nextQueue };
+          return { queue: nextQueue, manualQueueCount: nextManual };
         }),
 
       moveQueueItem: (fromIndex, toIndex) =>
@@ -524,6 +579,8 @@ export const usePlayerStore = create<PlayerState>()(
           if (fromIndex < 0 || fromIndex >= len || toIndex < 0 || toIndex >= len || fromIndex === toIndex) {
             return s;
           }
+          const safeManual = clampManualQueueCount(len, s.queueIndex, s.manualQueueCount);
+          const manualEnd = s.queueIndex + safeManual;
           const nextQueue = [...s.queue];
           const [moved] = nextQueue.splice(fromIndex, 1);
           nextQueue.splice(toIndex, 0, moved);
@@ -536,12 +593,28 @@ export const usePlayerStore = create<PlayerState>()(
           } else if (fromIndex > s.queueIndex && toIndex <= s.queueIndex) {
             nextQueueIndex = s.queueIndex + 1;
           }
-          return { queue: nextQueue, queueIndex: nextQueueIndex };
+
+          let nextManual = safeManual;
+          const fromInManual = fromIndex > s.queueIndex && fromIndex <= manualEnd;
+          const toInManual = toIndex > s.queueIndex && toIndex <= manualEnd;
+          if (fromInManual && !toInManual) {
+            nextManual = Math.max(0, safeManual - 1);
+          } else if (!fromInManual && toInManual) {
+            nextManual = safeManual + 1;
+          }
+
+          return {
+            queue: nextQueue,
+            queueIndex: nextQueueIndex,
+            manualQueueCount: clampManualQueueCount(nextQueue.length, nextQueueIndex, nextManual),
+          };
         }),
 
       clearUpcomingQueue: () =>
         set((s) => ({
           queue: s.queueIndex >= 0 ? s.queue.slice(0, s.queueIndex + 1) : [],
+          manualQueueCount: 0,
+          unshuffledQueue: null,
         })),
 
       appendRadioTracks: (seedTrackId, tracks) =>
@@ -557,8 +630,14 @@ export const usePlayerStore = create<PlayerState>()(
         set((s) => {
           if (s.queueIndex < 0 || trackIds.length === 0) return s;
           const drop = new Set(trackIds);
-          const head = s.queue.slice(0, s.queueIndex + 1);
-          const tail = s.queue.slice(s.queueIndex + 1).filter((t) => !drop.has(t.id));
+          const safeManual = clampManualQueueCount(
+            s.queue.length,
+            s.queueIndex,
+            s.manualQueueCount,
+          );
+          const protectedEnd = s.queueIndex + 1 + safeManual;
+          const head = s.queue.slice(0, protectedEnd);
+          const tail = s.queue.slice(protectedEnd).filter((t) => !drop.has(t.id));
           if (tail.length === s.queue.length - head.length) return s;
           return { queue: [...head, ...tail] };
         }),
@@ -573,24 +652,28 @@ export const usePlayerStore = create<PlayerState>()(
       setError: (error) => set({ error, isLoading: false, isPlaying: false }),
 
       nextTrack: () => {
-        const { queue, queueIndex, shuffle, repeat } = get();
+        const { queue, queueIndex, manualQueueCount, shuffle, repeat, currentTrack } = get();
         if (queue.length === 0) return;
 
+        const safeManual = clampManualQueueCount(queue.length, queueIndex, manualQueueCount);
+        let nextQueue = queue;
         let nextIdx = queueIndex + 1;
-        if (shuffle && queue.length > 1) {
-          do {
-            nextIdx = Math.floor(Math.random() * queue.length);
-          } while (nextIdx === queueIndex);
-        } else if (nextIdx >= queue.length) {
+        let nextManual = Math.max(0, safeManual - 1);
+
+        if (nextIdx >= queue.length) {
           if (repeat === "all") {
             nextIdx = 0;
+            nextManual = 0;
+            if (shuffle && queue.length > 1) {
+              nextQueue = shuffleTracksSpaced(queue, currentTrack?.artist);
+            }
           } else {
             set({ isPlaying: false });
             return;
           }
         }
 
-        const next = queue[nextIdx];
+        const next = nextQueue[nextIdx];
         if (!next) return;
         const state = get();
         const recent = [
@@ -603,7 +686,9 @@ export const usePlayerStore = create<PlayerState>()(
           next,
         );
         set({
+          queue: nextQueue,
           queueIndex: nextIdx,
+          manualQueueCount: nextManual,
           currentTrack: next,
           isPlaying: true,
           isLoading: true,
@@ -622,6 +707,7 @@ export const usePlayerStore = create<PlayerState>()(
         if (!prev) return;
         set({
           queueIndex: prevIdx,
+          manualQueueCount: 0,
           currentTrack: prev,
           isPlaying: true,
           isLoading: true,
@@ -630,7 +716,30 @@ export const usePlayerStore = create<PlayerState>()(
       },
 
       setVolume: (volume) => set({ volume: Math.min(1, Math.max(0, volume)) }),
-      toggleShuffle: () => set((s) => ({ shuffle: !s.shuffle })),
+      toggleShuffle: () =>
+        set((s) => {
+          if (!s.shuffle) {
+            const shuffled = enableShuffleOnQueue(s.queue, s.queueIndex, s.manualQueueCount);
+            return {
+              shuffle: true,
+              queue: shuffled.queue,
+              unshuffledQueue: shuffled.unshuffledQueue,
+              manualQueueCount: shuffled.manualQueueCount,
+            };
+          }
+          const restored = disableShuffleOnQueue(
+            s.queue,
+            s.queueIndex,
+            s.manualQueueCount,
+            s.unshuffledQueue,
+          );
+          return {
+            shuffle: false,
+            queue: restored.queue,
+            unshuffledQueue: null,
+            manualQueueCount: restored.manualQueueCount,
+          };
+        }),
       cycleRepeat: () =>
         set((s) => ({
           repeat: s.repeat === "off" ? "all" : s.repeat === "all" ? "one" : "off",
@@ -1091,6 +1200,12 @@ export const usePlayerStore = create<PlayerState>()(
           currentTrack: restoredTrack,
           queue,
           queueIndex,
+          manualQueueCount: clampManualQueueCount(
+            queue.length,
+            queueIndex,
+            typeof saved.manualQueueCount === "number" ? saved.manualQueueCount : 0,
+          ),
+          unshuffledQueue: null,
           queueContext,
           isPlaying: false,
           isLoading: false,
@@ -1115,6 +1230,11 @@ export const usePlayerStore = create<PlayerState>()(
           currentTrack: state.currentTrack,
           queue: persistedQueue,
           queueIndex: persistedQueueIndex,
+          manualQueueCount: clampManualQueueCount(
+            persistedQueue.length,
+            persistedQueueIndex,
+            state.manualQueueCount,
+          ),
           queueContext: state.queueContext,
           shuffle: state.shuffle,
           repeat: state.repeat,

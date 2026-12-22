@@ -281,3 +281,28 @@ export function UserIcon({ className = "w-4 h-4 shrink-0" }: IconProps) {
     </svg>
   );
 }
+
+export function VolumeHighIcon({ className = base }: IconProps) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4 9v6h4l5 4V5L8 9zM16.5 9.2a4.2 4.2 0 0 1 0 5.6M19.3 6.8a7.6 7.6 0 0 1 0 10.4" />
+    </svg>
+  );
+}
+
+export function LyricsQuoteIcon({ className = base }: IconProps) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M5 5h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-6l-4.5 3v-3H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z" />
+      <path d="M8.5 10.5h2v2.2c0 1-.6 1.6-1.6 1.8M13.5 10.5h2v2.2c0 1-.6 1.6-1.6 1.8" />
+    </svg>
+  );
+}
+
+export function QueueListIcon({ className = base }: IconProps) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4 6h16M4 12h16M4 18h10" />
+    </svg>
+  );
+}

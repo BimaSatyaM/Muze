@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { findActiveLineIndex } from "@muze/core";
 import { CloseIcon, FullscreenIcon } from "./Icons.tsx";
@@ -9,6 +9,12 @@ import { audioEngine } from "../lib/audio.ts";
 import { handleCoverError } from "../lib/cover.ts";
 import { PROVIDER_LABELS, useTrackLyrics } from "../lib/useLyrics.ts";
 import { usePlayerStore } from "../store/player.ts";
+
+const MobileNowPlayingSheet = lazy(() =>
+  import("./MobileNowPlayingSheet.tsx").then((m) => ({
+    default: m.MobileNowPlayingSheet,
+  })),
+);
 
 function depthClass(distance: number): string {
   if (distance === 0) return "opacity-100 blur-0 scale-100";
@@ -24,6 +30,31 @@ function syncLabel(syncType: "word" | "line" | "plain"): string {
 }
 
 export function FullscreenLyricsOverlay() {
+  const [isCompactViewport, setIsCompactViewport] = useState(() =>
+    typeof window !== "undefined" ? !window.matchMedia("(min-width: 1024px)").matches : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const sync = () => setIsCompactViewport(!mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+
+  if (isCompactViewport) {
+    return (
+      <Suspense fallback={null}>
+        <MobileNowPlayingSheet />
+      </Suspense>
+    );
+  }
+
+  return <DesktopFullscreenLyricsOverlay />;
+}
+
+function DesktopFullscreenLyricsOverlay() {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const reduceGlass = usePlayerStore((s) => s.reduceGlass);

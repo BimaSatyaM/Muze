@@ -34,12 +34,20 @@
     180deg,
     rgba(16, 14, 12, 0.52) 0%,
     rgba(16, 14, 12, 0.44) 48%,
-    color-mix(in srgb, var(--bg-main) 80%, transparent) 78%,
+    color-mix(in srgb, var(--bg-main) 82%, transparent) 78%,
+    var(--bg-main) 94%,
     var(--bg-main) 100%
   );
   --hero-art-opacity: 0.55;
   --hero-art-filter: blur(56px) saturate(1.5);
-  --hero-art-mask: none;
+  --hero-art-mask: linear-gradient(
+    180deg,
+    #000000 0%,
+    #000000 58%,
+    rgba(0, 0, 0, 0.45) 82%,
+    transparent 96%,
+    transparent 100%
+  );
   --hero-fallback-bg: linear-gradient(135deg, #1b3a47 0%, #17303c 48%, #0f222b 100%);
   --panel-surface: var(--glass-bg);
   --panel-edge: var(--glass-edge);
@@ -228,7 +236,8 @@
     180deg,
     rgba(7, 17, 23, 0.46) 0%,
     rgba(7, 17, 23, 0.4) 48%,
-    color-mix(in srgb, var(--bg-main) 82%, transparent) 78%,
+    color-mix(in srgb, var(--bg-main) 84%, transparent) 78%,
+    var(--bg-main) 94%,
     var(--bg-main) 100%
   );
   --hero-fallback-bg: linear-gradient(135deg, #0c3547 0%, #092634 48%, #071117 100%);

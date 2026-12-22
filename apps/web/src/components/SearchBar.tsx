@@ -60,7 +60,7 @@ export function SearchBar({
   onSubmitQuery,
   onClear,
   autoFocus = false,
-  collapsible = false,
+  collapsible: collapsibleProp = false,
   variant = "default",
   placeholder = "What do you want to listen to?",
   className = "",
@@ -74,11 +74,25 @@ export function SearchBar({
   const [activeIdx, setActiveIdx] = useState(-1);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
+  const [isDesktopViewport, setIsDesktopViewport] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia("(min-width: 768px)").matches : true,
+  );
 
   const boxRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const leaveTimerRef = useRef<number | null>(null);
 
+  useEffect(() => {
+    if (!collapsibleProp || typeof window === "undefined") return;
+    const mq = window.matchMedia("(min-width: 768px)");
+    const sync = () => setIsDesktopViewport(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, [collapsibleProp]);
+
+  // Keep mobile/Android search full-width with no collapse animation
+  const collapsible = collapsibleProp && isDesktopViewport;
   const expanded = !collapsible || hovered || focused || popupOpen || value.length > 0;
 
   useEffect(() => {

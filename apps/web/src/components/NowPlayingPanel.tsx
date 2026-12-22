@@ -88,6 +88,7 @@ function NowPlayingPanelContent({
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const queue = usePlayerStore((s) => s.queue);
   const queueIndex = usePlayerStore((s) => s.queueIndex);
+  const manualQueueCount = usePlayerStore((s) => s.manualQueueCount);
   const queueContext = usePlayerStore((s) => s.queueContext);
   const isLiked = usePlayerStore((s) =>
     s.currentTrack ? s.likedTracks.some((t) => t.id === s.currentTrack?.id) : false,
@@ -709,15 +710,31 @@ function NowPlayingPanelContent({
                   const isRowCurrent = absIndex === queueIndex;
                   const canMoveUp = absIndex > startIndex + 1;
                   const canMoveDown = absIndex > startIndex && absIndex < queue.length - 1;
+                  const showManualHeader =
+                    manualQueueCount > 0 && queueIndex >= 0 && absIndex === queueIndex + 1;
+                  const showNextUpHeader =
+                    manualQueueCount > 0 &&
+                    queueIndex >= 0 &&
+                    absIndex === queueIndex + 1 + manualQueueCount;
 
                   return (
-                    <div
-                      key={`${track.id}-${absIndex}`}
-                      onMouseEnter={() => prepareTrack(track.sourceId)}
-                      className={`group flex items-center gap-2.5 rounded-lg px-2 py-1.5 transition-colors ${
-                        isRowCurrent ? "bg-[var(--bg-card-hover)]" : "hover:bg-[var(--bg-card-hover)]"
-                      }`}
-                    >
+                    <div key={`${track.id}-${absIndex}`}>
+                      {showManualHeader && (
+                        <div className="px-2 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--primary)]">
+                          Next in queue
+                        </div>
+                      )}
+                      {showNextUpHeader && (
+                        <div className="px-2 pt-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+                          {queueContext?.name ? `Next from ${queueContext.name}` : "Next up"}
+                        </div>
+                      )}
+                      <div
+                        onMouseEnter={() => prepareTrack(track.sourceId)}
+                        className={`group flex items-center gap-2.5 rounded-lg px-2 py-1.5 transition-colors ${
+                          isRowCurrent ? "bg-[var(--bg-card-hover)]" : "hover:bg-[var(--bg-card-hover)]"
+                        }`}
+                      >
                       <button
                         type="button"
                         onClick={() => playQueueIndex(absIndex)}
@@ -781,6 +798,7 @@ function NowPlayingPanelContent({
                           </button>
                         </div>
                       )}
+                      </div>
                     </div>
                   );
                 })}

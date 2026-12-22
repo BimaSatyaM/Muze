@@ -139,8 +139,8 @@ export function PlayerDock() {
 
   return (
     <footer
-      className={`muze-glass fixed right-4 bottom-4 left-4 z-50 grid h-[84px] grid-cols-[1fr_auto] items-center gap-4 overflow-hidden rounded-2xl px-5 md:right-4 md:bottom-5 md:left-4 md:grid-cols-[1fr_1.4fr_1fr] md:px-6 ${
-        fullscreenLyricsOpen ? "muze-glass-fullscreen" : ""
+      className={`muze-glass fixed right-3 left-3 z-50 h-[70px] grid-cols-[1fr_auto] items-center gap-3 overflow-hidden rounded-2xl px-3.5 md:right-4 md:bottom-5 md:left-4 md:h-[84px] md:grid-cols-[1fr_1.4fr_1fr] md:gap-4 md:px-6 ${
+        fullscreenLyricsOpen ? "muze-glass-fullscreen hidden lg:grid" : "grid bottom-[72px]"
       }`}
     >
       {activeSeason && (

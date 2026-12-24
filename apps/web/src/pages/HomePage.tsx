@@ -10,6 +10,7 @@ import {
   PauseIcon,
   PlayIcon,
   RefreshIcon,
+  UserIcon,
 } from "../components/Icons.tsx";
 import { AddToPlaylistButton } from "../components/AddToPlaylistButton.tsx";
 import { PlaylistCover } from "../components/PlaylistCover.tsx";
@@ -71,59 +72,58 @@ function HomeShelf({
   };
 
   return (
-    <section className="flex flex-col gap-4">
-      <div className="flex items-end justify-between gap-4">
-        <div className="min-w-0">
-          <h2 className="truncate text-[22px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
+    <section className="flex flex-col gap-3 sm:gap-4">
+      <div className="flex flex-col gap-0.5">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="min-w-0 truncate text-[19px] font-bold tracking-[-0.02em] text-[var(--text-primary)] sm:text-[22px]">
             {title}
           </h2>
-          {subtitle && (
-            <p className="mt-0.5 truncate text-[13px] text-[var(--text-secondary)]">
-              {subtitle}
-            </p>
-          )}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-4">
-          {headerAction}
-          {scrollMode === "rail" && !expanded && (
-            <div className="hidden items-center gap-1 sm:flex">
+          <div className="flex shrink-0 items-center gap-3.5 sm:gap-4">
+            {headerAction}
+            {scrollMode === "rail" && !expanded && (
+              <div className="hidden items-center gap-1 sm:flex">
+                <button
+                  type="button"
+                  onClick={() => nudgeRail(-1)}
+                  aria-label={`Scroll ${title} left`}
+                  className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <ChevronLeftIcon className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => nudgeRail(1)}
+                  aria-label={`Scroll ${title} right`}
+                  className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <ChevronRightIcon className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+            {canExpand && onToggleExpand && (
               <button
                 type="button"
-                onClick={() => nudgeRail(-1)}
-                aria-label={`Scroll ${title} left`}
-                className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)]"
+                onClick={onToggleExpand}
+                className="text-[13px] font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
               >
-                <ChevronLeftIcon className="h-4 w-4" />
+                {expanded ? "Show less" : "Show all"}
               </button>
-              <button
-                type="button"
-                onClick={() => nudgeRail(1)}
-                aria-label={`Scroll ${title} right`}
-                className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)]"
-              >
-                <ChevronRightIcon className="h-4 w-4" />
-              </button>
-            </div>
-          )}
-          {canExpand && onToggleExpand && (
-            <button
-              type="button"
-              onClick={onToggleExpand}
-              className="text-[13px] font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
-            >
-              {expanded ? "Show less" : "Show all"}
-            </button>
-          )}
+            )}
+          </div>
         </div>
+        {subtitle && (
+          <p className="truncate text-xs text-[var(--text-secondary)] sm:text-[13px]">
+            {subtitle}
+          </p>
+        )}
       </div>
 
       {scrollMode === "rail" && !expanded ? (
-        <div ref={railRef} className="flex gap-5 overflow-x-auto pb-1">
+        <div ref={railRef} className="flex snap-x gap-3.5 overflow-x-auto pb-1 sm:gap-5">
           {children}
         </div>
       ) : scrollMode === "rail" && expanded ? (
-        <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
+        <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 sm:gap-5 lg:grid-cols-5 xl:grid-cols-6">
           {children}
         </div>
       ) : (
@@ -153,7 +153,7 @@ const CompactTrackTile = memo(function CompactTrackTile({
     <div
       onMouseEnter={() => prepareTrack(track.sourceId)}
       onPointerDown={() => prepareTrack(track.sourceId)}
-      className={`group flex items-center gap-3 rounded-lg px-2.5 py-2 transition-colors ${isCurrent ? "bg-[var(--bg-card-hover)]" : "hover:bg-[var(--bg-card-hover)]"
+      className={`group flex items-center gap-3 rounded-lg px-1.5 py-1.5 transition-colors sm:px-2.5 sm:py-2 ${isCurrent ? "bg-[var(--bg-card-hover)]" : "hover:bg-[var(--bg-card-hover)]"
         }`}
     >
       <button
@@ -210,7 +210,7 @@ const CompactTrackTile = memo(function CompactTrackTile({
           aria-label={isLiked ? `Unlike ${track.title}` : `Like ${track.title}`}
           className={`shrink-0 p-1.5 transition-colors ${isLiked
               ? "text-[var(--primary)]"
-              : "text-[var(--text-secondary)] opacity-0 group-hover:opacity-100 hover:text-[var(--text-primary)] focus-visible:opacity-100"
+              : "text-[var(--text-secondary)] opacity-75 md:opacity-0 md:group-hover:opacity-100 hover:text-[var(--text-primary)] focus-visible:opacity-100"
             }`}
         >
           <HeartIcon className="h-4 w-4" filled={isLiked} />
@@ -219,7 +219,7 @@ const CompactTrackTile = memo(function CompactTrackTile({
       </div>
 
       {track.durationSec > 0 && (
-        <span className="w-10 shrink-0 text-right text-xs tabular-nums text-[var(--text-secondary)]">
+        <span className="hidden w-10 shrink-0 text-right text-xs tabular-nums text-[var(--text-secondary)] sm:inline">
           {formatTime(track.durationSec)}
         </span>
       )}
@@ -243,7 +243,7 @@ function RemotePlaylistCard({
   onPlay,
 }: RemotePlaylistCardProps) {
   return (
-    <div className={`group flex flex-col ${expanded ? "w-full" : "w-[152px] shrink-0 sm:w-[168px]"}`}>
+    <div className={`group flex flex-col ${expanded ? "w-full" : "w-[138px] shrink-0 snap-start sm:w-[168px]"}`}>
       <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-[var(--bg-panel)]">
         <Link to={`/playlist/${encodeURIComponent(playlist.id)}`} className="block h-full w-full">
           {playlist.thumbnailUrl ? (
@@ -303,10 +303,14 @@ export function HomePage() {
   const addRecentSearch = usePlayerStore((s) => s.addRecentSearch);
   const forYouSnapshot = usePlayerStore((s) => s.forYouSnapshot);
   const refreshForYouSnapshot = usePlayerStore((s) => s.refreshForYouSnapshot);
+  const ytMusicSignedIn = usePlayerStore((s) => s.ytMusicSignedIn);
+  const ytMusicAccount = usePlayerStore((s) => s.ytMusicAccount);
+  const setAccountModalOpen = usePlayerStore((s) => s.setAccountModalOpen);
 
   const [homeSearch, setHomeSearch] = useState("");
   const [expandedSection, setExpandedSection] = useState<string | null>(null);
   const [busyMixId, setBusyMixId] = useState<string | null>(null);
+  const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
 
   const featured = currentTrack ?? recentlyPlayed[0] ?? likedTracks[0] ?? null;
 
@@ -595,7 +599,7 @@ export function HomePage() {
   const hasQuickResume = quickCollections.length > 0 || quickResumeTracks.length > 0;
 
   return (
-    <div className="relative flex flex-col pb-36">
+    <div className="relative flex flex-col pb-40 md:pb-36">
       <div
         aria-hidden="true"
         style={{
@@ -603,7 +607,7 @@ export function HomePage() {
           WebkitMaskImage: "var(--hero-art-mask)",
           maskImage: "var(--hero-art-mask)",
         }}
-        className="pointer-events-none absolute inset-x-0 top-0 h-[480px] overflow-hidden"
+        className="pointer-events-none absolute inset-x-0 top-0 h-[420px] overflow-hidden md:h-[480px]"
       >
         {heroArt ? (
           <img
@@ -628,7 +632,47 @@ export function HomePage() {
         />
       </div>
 
-      <div className="muze-right-pad pointer-events-none sticky top-4 z-30 mt-4 px-6 md:pl-[268px] md:pr-10">
+      <header className="relative z-20 flex items-center justify-between px-4 pt-4 pb-1 md:hidden">
+        <div className="flex items-center gap-2.5">
+          <img
+            src="/muze-logo.svg"
+            alt="Muze"
+            width={26}
+            height={26}
+            draggable={false}
+            className="muze-cover-edge h-[26px] w-[26px] rounded-md object-cover"
+          />
+          <span className="text-[19px] font-bold tracking-[-0.03em] text-[var(--hero-title)]">
+            Muze
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setAccountModalOpen(true)}
+          aria-label={ytMusicSignedIn ? "Open YouTube Music account" : "Sign in to YouTube Music"}
+          className="flex min-h-[40px] items-center gap-2 text-xs font-semibold text-[var(--hero-action)] transition-opacity active:opacity-75"
+        >
+          {ytMusicSignedIn && ytMusicAccount?.avatarUrl && failedAvatarUrl !== ytMusicAccount.avatarUrl ? (
+            <img
+              src={ytMusicAccount.avatarUrl}
+              alt={ytMusicAccount.name}
+              width={28}
+              height={28}
+              onError={() => setFailedAvatarUrl(ytMusicAccount.avatarUrl ?? null)}
+              className="muze-cover-edge h-7 w-7 rounded-full object-cover"
+            />
+          ) : (
+            <>
+              <span>{ytMusicSignedIn ? ytMusicAccount?.name || "Account" : "Sign in"}</span>
+              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--bg-panel)] text-[var(--text-primary)]">
+                <UserIcon className="h-4 w-4" />
+              </span>
+            </>
+          )}
+        </button>
+      </header>
+
+      <div className="muze-right-pad pointer-events-none relative z-20 mt-2 px-4 md:sticky md:top-4 md:z-30 md:mt-4 md:pl-[268px] md:pr-10">
         <div
           style={{ contain: "layout style" }}
           className="pointer-events-none mx-auto flex w-full max-w-md justify-center"
@@ -648,39 +692,53 @@ export function HomePage() {
         </div>
       </div>
 
-      <section className="muze-right-pad relative z-10 px-6 pt-6 pb-12 text-[var(--hero-title)] md:pl-[268px] md:pr-10 md:pt-8 md:pb-14">
-        <div className="relative flex flex-col justify-between gap-6 sm:flex-row sm:items-center">
-          <div className="flex max-w-xl flex-col items-start gap-2.5">
-            <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--hero-eyebrow)]">
-              {activeCollection
-                ? `${greeting} · ${activeCollection.kind === "album" ? "Playing album" : "Playing playlist"}`
-                : featured
-                  ? `${greeting} · Jump back in`
-                  : `${greeting} · Discover`}
-            </span>
-            <h1 className="text-3xl font-bold tracking-[-0.03em] text-[var(--hero-title)] md:text-[38px] md:leading-[1.1]">
-              {activeCollection ? (
-                activeCollection.to ? (
-                  <Link to={activeCollection.to} className="hover:underline">
-                    {activeCollection.name}
-                  </Link>
-                ) : (
-                  activeCollection.name
-                )
-              ) : heroTrack ? (
-                heroTrack.title
-              ) : (
-                "Listen without clutter"
+      <section className="muze-right-pad relative z-10 px-4 pt-4 pb-7 text-[var(--hero-title)] md:pl-[268px] md:pr-10 md:pt-8 md:pb-14">
+        <div className="relative flex flex-col justify-between gap-4 sm:flex-row sm:items-center sm:gap-6">
+          <div className="flex min-w-0 max-w-xl flex-col items-start gap-2 sm:gap-2.5">
+            <div className="flex w-full items-center justify-between gap-3.5 sm:block">
+              <div className="flex min-w-0 flex-1 flex-col items-start gap-1.5 sm:gap-2.5">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--hero-eyebrow)]">
+                  {activeCollection
+                    ? `${greeting} · ${activeCollection.kind === "album" ? "Playing album" : "Playing playlist"}`
+                    : featured
+                      ? `${greeting} · Jump back in`
+                      : `${greeting} · Discover`}
+                </span>
+                <h1 className="line-clamp-2 text-[24px] font-bold leading-[1.14] tracking-[-0.03em] text-[var(--hero-title)] sm:line-clamp-none sm:text-3xl md:text-[38px] md:leading-[1.1]">
+                  {activeCollection ? (
+                    activeCollection.to ? (
+                      <Link to={activeCollection.to} className="hover:underline">
+                        {activeCollection.name}
+                      </Link>
+                    ) : (
+                      activeCollection.name
+                    )
+                  ) : heroTrack ? (
+                    heroTrack.title
+                  ) : (
+                    "Listen without clutter"
+                  )}
+                </h1>
+                <p className="line-clamp-1 text-[13px] text-[var(--hero-subtitle)] sm:line-clamp-none sm:text-sm">
+                  {activeCollection && currentTrack
+                    ? `${activeCollection.subtitle ? `${activeCollection.subtitle} · ` : ""}Now playing: ${currentTrack.title} · ${currentTrack.artist}`
+                    : heroTrack
+                      ? `${heroTrack.artist}${heroTrack.album ? ` · ${heroTrack.album}` : ""}`
+                      : "Stream from YouTube Music with synced lyrics. Everything saves locally."}
+                </p>
+              </div>
+              {heroArt && (
+                <img
+                  src={heroArt}
+                  alt={activeCollection?.name ?? heroTrack?.title ?? "Cover"}
+                  width={72}
+                  height={72}
+                  onError={handleCoverError}
+                  className="muze-cover-edge h-[72px] w-[72px] shrink-0 rounded-xl object-cover shadow-[0_10px_24px_rgba(0,0,0,0.32)] sm:hidden"
+                />
               )}
-            </h1>
-            <p className="text-sm text-[var(--hero-subtitle)]">
-              {activeCollection && currentTrack
-                ? `${activeCollection.subtitle ? `${activeCollection.subtitle} · ` : ""}Now playing: ${currentTrack.title} · ${currentTrack.artist}`
-                : heroTrack
-                  ? `${heroTrack.artist}${heroTrack.album ? ` · ${heroTrack.album}` : ""}`
-                  : "Stream from YouTube Music with synced lyrics. Everything saves locally."}
-            </p>
-            <div className="flex flex-wrap items-center gap-4 pt-2">
+            </div>
+            <div className="flex flex-wrap items-center gap-4 pt-1 sm:pt-2">
               {activeCollection ? (
                 <>
                   <button
@@ -760,9 +818,9 @@ export function HomePage() {
         </div>
       </section>
 
-      <div className="muze-right-pad relative flex flex-col gap-10 px-6 md:px-10 md:pl-[268px]">
+      <div className="muze-right-pad relative flex flex-col gap-7 px-4 md:gap-10 md:px-10 md:pl-[268px]">
         {hasQuickResume && (
-          <section aria-label="Quick resume" className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
+          <section aria-label="Quick resume" className="grid grid-cols-2 gap-2 sm:gap-2.5 xl:grid-cols-3">
             {quickCollections.map((item) => {
               const localPlaylist = item.playlistId
                 ? playlists.find((p) => p.id === item.playlistId)
@@ -777,18 +835,18 @@ export function HomePage() {
               return (
                 <div
                   key={item.id}
-                  className="group flex h-14 items-center gap-3 overflow-hidden rounded-xl bg-[var(--bg-panel)] pr-3 transition-colors hover:bg-[var(--bg-card-hover)]"
+                  className="group flex h-[52px] items-center gap-2 overflow-hidden rounded-lg bg-[var(--bg-panel)] pr-2 transition-colors hover:bg-[var(--bg-card-hover)] sm:h-14 sm:gap-3 sm:rounded-xl sm:pr-3"
                 >
-                  <Link to={item.to} className="flex min-w-0 flex-1 items-center gap-3">
+                  <Link to={item.to} className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
                     {item.kind === "liked" ? (
-                      <div className="flex h-14 w-14 shrink-0 items-center justify-center bg-[#3d1c12] text-[#f6ede4]">
+                      <div className="flex h-[52px] w-[52px] shrink-0 items-center justify-center bg-[#3d1c12] text-[#f6ede4] sm:h-14 sm:w-14">
                         <HeartIcon className="h-5 w-5" filled />
                       </div>
                     ) : localPlaylist ? (
                       <PlaylistCover
                         tracks={localPlaylist.tracks}
                         coverUrl={localPlaylist.coverUrl}
-                        sizeClass="h-14 w-14"
+                        sizeClass="h-[52px] w-[52px] sm:h-14 sm:w-14"
                         radiusClass="rounded-none"
                       />
                     ) : item.thumbnailUrl ? (
@@ -798,16 +856,16 @@ export function HomePage() {
                         width={56}
                         height={56}
                         onError={handleCoverError}
-                        className="h-14 w-14 shrink-0 object-cover"
+                        className="h-[52px] w-[52px] shrink-0 object-cover sm:h-14 sm:w-14"
                       />
                     ) : (
-                      <div className="h-14 w-14 shrink-0 bg-[var(--bg-card-hover)]" aria-hidden="true" />
+                      <div className="h-[52px] w-[52px] shrink-0 bg-[var(--bg-card-hover)] sm:h-14 sm:w-14" aria-hidden="true" />
                     )}
                     <div className="min-w-0">
-                      <div className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                      <div className="line-clamp-2 text-[12.5px] font-semibold leading-tight text-[var(--text-primary)] sm:line-clamp-none sm:truncate sm:text-sm">
                         {item.title}
                       </div>
-                      <div className="truncate text-xs tabular-nums text-[var(--text-secondary)]">
+                      <div className="hidden truncate text-xs tabular-nums text-[var(--text-secondary)] sm:block">
                         {subText}
                       </div>
                     </div>
@@ -820,7 +878,7 @@ export function HomePage() {
                         type="button"
                         onClick={() => (active ? togglePlay() : void playRecentCollection(item))}
                         aria-label={playingNow ? `Pause ${item.title}` : `Play ${item.title}`}
-                        className="muze-btn-primary flex h-9 w-9 shrink-0 items-center justify-center rounded-full opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                        className="muze-btn-primary hidden h-9 w-9 shrink-0 items-center justify-center rounded-full opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 sm:flex"
                       >
                         {playingNow ? <PauseIcon className="h-4 w-4" /> : <PlayIcon className="h-4 w-4" />}
                       </button>
@@ -840,7 +898,7 @@ export function HomePage() {
                   onMouseEnter={() => prepareTrack(track.sourceId)}
                   onPointerDown={() => prepareTrack(track.sourceId)}
                   onClick={() => (active ? togglePlay() : playTrack(track))}
-                  className="group flex h-14 items-center gap-3 overflow-hidden rounded-xl bg-[var(--bg-panel)] pr-3 text-left transition-colors hover:bg-[var(--bg-card-hover)]"
+                  className="group flex h-[52px] items-center gap-2.5 overflow-hidden rounded-lg bg-[var(--bg-panel)] pr-2 text-left transition-colors hover:bg-[var(--bg-card-hover)] sm:h-14 sm:gap-3 sm:rounded-xl sm:pr-3"
                 >
                   <img
                     src={track.thumbnailUrl}
@@ -848,17 +906,17 @@ export function HomePage() {
                     width={56}
                     height={56}
                     onError={handleCoverError}
-                    className="h-14 w-14 shrink-0 object-cover"
+                    className="h-[52px] w-[52px] shrink-0 object-cover sm:h-14 sm:w-14"
                   />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                    <div className="line-clamp-2 text-[12.5px] font-semibold leading-tight text-[var(--text-primary)] sm:line-clamp-none sm:truncate sm:text-sm">
                       {track.title}
                     </div>
-                    <div className="truncate text-xs text-[var(--text-secondary)]">
+                    <div className="hidden truncate text-xs text-[var(--text-secondary)] sm:block">
                       {track.artist}
                     </div>
                   </div>
-                  <span className="muze-btn-primary flex h-9 w-9 shrink-0 items-center justify-center rounded-full opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+                  <span className="muze-btn-primary hidden h-9 w-9 shrink-0 items-center justify-center rounded-full opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 sm:flex">
                     {playingNow ? <PauseIcon className="h-4 w-4" /> : <PlayIcon className="h-4 w-4" />}
                   </span>
                 </button>
@@ -937,7 +995,7 @@ export function HomePage() {
                   disabled={busyMixId === track.sourceId}
                   onMouseEnter={() => prepareTrack(track.sourceId)}
                   onClick={() => (active ? togglePlay() : void startRadioMix(track, mixName))}
-                  className={`group text-left ${expandedSection === "mixes" ? "w-full" : "w-[152px] shrink-0 sm:w-[168px]"
+                  className={`group text-left ${expandedSection === "mixes" ? "w-full" : "w-[138px] shrink-0 snap-start sm:w-[168px]"
                     }`}
                 >
                   <div className="muze-cover-edge relative aspect-square w-full overflow-hidden rounded-xl bg-[var(--bg-panel)]">
@@ -1099,7 +1157,7 @@ export function HomePage() {
                   onMouseEnter={() => prepareTrack(track.sourceId)}
                   onPointerDown={() => prepareTrack(track.sourceId)}
                   onClick={() => (active ? togglePlay() : playTrack(track))}
-                  className={`group text-left ${expandedSection === "recent" ? "w-full" : "w-[148px] shrink-0 sm:w-[160px]"
+                  className={`group text-left ${expandedSection === "recent" ? "w-full" : "w-[136px] shrink-0 snap-start sm:w-[160px]"
                     }`}
                 >
                   <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-[var(--bg-panel)]">

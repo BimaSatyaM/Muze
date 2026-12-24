@@ -8,6 +8,7 @@ import {
   type DesktopUpdateInstallStatus,
 } from "../lib/api.ts";
 import { usePlayerStore } from "../store/player.ts";
+import { isAndroidShell } from "./DesktopWindowControls.tsx";
 import { CloseIcon } from "./Icons.tsx";
 
 const OPEN_UPDATE_EVENT = "muze:open-update-notice";
@@ -262,19 +263,30 @@ export function UpdateNotice() {
       )}
 
       <div className="mt-4 flex items-center gap-4">
-        {info.downloadUrl && (
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() => void handleInstall()}
-            className="inline-flex items-center justify-center rounded-full bg-[var(--primary)] px-4 py-1.5 text-xs font-semibold text-[var(--primary-ink)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-55"
+        {isAndroidShell() ? (
+          <a
+            href={info.releaseUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center justify-center rounded-full bg-[var(--primary)] px-4 py-1.5 text-xs font-semibold text-[var(--primary-ink)] transition-opacity hover:opacity-90"
           >
-            {isBusy
-              ? "Updating..."
-              : status?.phase === "error"
-                ? "Retry update"
-                : "Download & update"}
-          </button>
+            Download APK on GitHub
+          </a>
+        ) : (
+          info.downloadUrl && (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => void handleInstall()}
+              className="inline-flex items-center justify-center rounded-full bg-[var(--primary)] px-4 py-1.5 text-xs font-semibold text-[var(--primary-ink)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-55"
+            >
+              {isBusy
+                ? "Updating..."
+                : status?.phase === "error"
+                  ? "Retry update"
+                  : "Download & update"}
+            </button>
+          )
         )}
 
         {!isBusy && (

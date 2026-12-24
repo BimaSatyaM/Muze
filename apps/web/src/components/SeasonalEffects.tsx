@@ -1108,8 +1108,8 @@ export function DockSeasonalRim() {
     return (
       <div
         aria-hidden="true"
-        className={`pointer-events-none fixed right-[24px] left-[24px] z-[51] h-[11px] select-none md:right-[28px] md:bottom-[103px] md:left-[28px] ${
-          fullscreenLyricsOpen ? "hidden lg:block" : "bottom-[141px]"
+        className={`pointer-events-none fixed right-[20px] left-[20px] z-[51] h-[11px] select-none md:right-[28px] md:bottom-[103px] md:left-[28px] ${
+          fullscreenLyricsOpen ? "hidden lg:block" : "bottom-[129px]"
         }`}
       >
         <svg

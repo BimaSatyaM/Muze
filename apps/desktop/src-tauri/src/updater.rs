@@ -489,10 +489,10 @@ pub async fn download_and_launch_installer(
 
 #[cfg(windows)]
 fn launch_silent_upgrade_and_relaunch(installer_path: &Path) -> Result<(), String> {
-    // Use Tauri NSIS native updater flags directly (zero cmd.exe / console window):
-    // /P = passive progress bar (auto-closes), /UPDATE = in-place upgrade, /R = relaunch Muze after install
+    // Use Tauri NSIS native silent updater flags directly (zero setup window, zero cmd.exe):
+    // /S = completely silent install, /UPDATE = in-place upgrade, /R = relaunch Muze after install
     std::process::Command::new(installer_path)
-        .args(["/P", "/UPDATE", "/R"])
+        .args(["/S", "/UPDATE", "/R"])
         .spawn()
         .map_err(|err| format!("Could not launch installer: {err}"))?;
     Ok(())

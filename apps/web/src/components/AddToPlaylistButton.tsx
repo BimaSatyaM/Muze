@@ -113,7 +113,7 @@ export function AddToPlaylistButton({ track, hoverReveal = false }: AddToPlaylis
 
   const visibilityClass =
     hoverReveal && !open && !inAnyPlaylist
-      ? "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+      ? "opacity-75 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100"
       : "opacity-100";
 
   const renderPlaylistRow = (pl: (typeof playlists)[number], hasTrack: boolean) => (

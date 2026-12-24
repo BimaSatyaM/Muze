@@ -54,8 +54,8 @@ export function ProfilePage() {
   const initial = profile.name.trim().charAt(0).toUpperCase() || "U";
 
   return (
-    <div className="muze-right-pad flex flex-col gap-9 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
-      <header className="flex flex-col gap-6 sm:flex-row sm:items-end">
+    <div className="muze-right-pad flex flex-col gap-7 px-4 pt-5 pb-40 md:gap-9 md:px-10 md:pt-9 md:pb-36 md:pl-[268px]">
+      <header className="flex flex-col items-center gap-5 text-center sm:flex-row sm:items-end sm:gap-6 sm:text-left">
         {profile.thumbnailUrl && !avatarFailed ? (
           <img
             src={profile.thumbnailUrl}
@@ -63,7 +63,7 @@ export function ProfilePage() {
             width={144}
             height={144}
             onError={() => setAvatarFailed(true)}
-            className="muze-cover-edge h-36 w-36 shrink-0 rounded-full object-cover"
+            className="muze-cover-edge h-36 w-36 shrink-0 rounded-full object-cover shadow-[0_14px_36px_rgba(0,0,0,0.32)] sm:shadow-none"
           />
         ) : (
           <div
@@ -74,11 +74,11 @@ export function ProfilePage() {
           </div>
         )}
 
-        <div className="flex min-w-0 flex-1 flex-col items-start gap-2">
+        <div className="flex w-full min-w-0 flex-1 flex-col items-center gap-2 sm:items-start">
           <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
             Profile
           </span>
-          <h1 className="text-[32px] font-bold tracking-[-0.03em] leading-[1.1] text-[var(--text-primary)]">
+          <h1 className="text-[26px] font-bold leading-[1.12] tracking-[-0.03em] text-[var(--text-primary)] sm:text-[32px] sm:leading-[1.1]">
             {profile.name}
           </h1>
           {metaLine && (

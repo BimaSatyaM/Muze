@@ -10,9 +10,36 @@ export interface ChangelogRelease {
   sections: ChangelogSection[];
 }
 
-export const CURRENT_APP_VERSION = "0.2.6";
+export const CURRENT_APP_VERSION = "0.2.7";
 
 export const RELEASE_CHANGELOG: readonly ChangelogRelease[] = [
+  {
+    version: "0.2.7",
+    date: "2026-12-24",
+    title: "Muze for Android APK, Mobile UI Redesign & Silent Updates",
+    sections: [
+      {
+        heading: "Muze for Android",
+        items: [
+          "First standalone Android APK release powered by Muze's embedded Rust gateway and YouTube Music engine with zero external server required.",
+          "Enabled Android WebView continuous playback autoplay, local gateway security config, and persistent local session storage.",
+        ],
+      },
+      {
+        heading: "Mobile UI Redesign",
+        items: [
+          "Rebuilt the mobile mini player with a 2px live progress bar, roomy track info, Heart, Play/Pause, and Next controls.",
+          "Streamlined mobile navigation into a 4-tab bottom bar (Home, Search, Library, Settings), added a mobile Home top header with Account access, 2-column Quick Resume grid, peeking card rails, and touch-friendly track rows.",
+        ],
+      },
+      {
+        heading: "Desktop Updater",
+        items: [
+          "Upgraded Windows in-app updates to completely silent /S /UPDATE /R installs with zero setup wizard popup.",
+        ],
+      },
+    ],
+  },
   {
     version: "0.2.6",
     date: "2026-12-22",

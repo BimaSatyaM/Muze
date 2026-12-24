@@ -70,8 +70,8 @@ export function PlaylistPage() {
   const isPlaylistActive = Boolean(currentTrack && queueContext?.remotePlaylistId === playlist.id);
 
   return (
-    <div className="muze-right-pad flex flex-col gap-8 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
-      <header className="flex flex-col gap-6 sm:flex-row sm:items-end">
+    <div className="muze-right-pad flex flex-col gap-7 px-4 pt-5 pb-40 md:gap-8 md:px-10 md:pt-9 md:pb-36 md:pl-[268px]">
+      <header className="flex flex-col items-center gap-5 text-center sm:flex-row sm:items-end sm:gap-6 sm:text-left">
         {playlist.thumbnailUrl ? (
           <img
             src={playlist.thumbnailUrl}
@@ -79,17 +79,17 @@ export function PlaylistPage() {
             width={176}
             height={176}
             onError={handleCoverError}
-            className="muze-cover-edge h-40 w-40 shrink-0 rounded-xl object-cover"
+            className="muze-cover-edge h-44 w-44 shrink-0 rounded-xl object-cover shadow-[0_14px_36px_rgba(0,0,0,0.32)] sm:h-40 sm:w-40 sm:shadow-none"
           />
         ) : (
-          <div className="muze-cover-edge h-40 w-40 shrink-0 rounded-xl bg-[var(--bg-panel)]" aria-hidden="true" />
+          <div className="muze-cover-edge h-44 w-44 shrink-0 rounded-xl bg-[var(--bg-panel)] sm:h-40 sm:w-40" aria-hidden="true" />
         )}
 
-        <div className="flex min-w-0 flex-1 flex-col items-start gap-2">
+        <div className="flex w-full min-w-0 flex-1 flex-col items-center gap-2 sm:items-start">
           <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
             Playlist
           </span>
-          <h1 className="text-[30px] font-bold tracking-[-0.03em] leading-[1.12] text-[var(--text-primary)]">
+          <h1 className="text-2xl font-bold leading-[1.14] tracking-[-0.03em] text-[var(--text-primary)] sm:text-[30px] sm:leading-[1.12]">
             {playlist.title}
           </h1>
           {(() => {
@@ -122,7 +122,7 @@ export function PlaylistPage() {
           })()}
 
           {playlist.tracks.length > 0 && (
-            <div className="flex flex-wrap items-center gap-5 pt-2">
+            <div className="flex flex-wrap items-center justify-center gap-4 pt-2 sm:justify-start sm:gap-5">
               <button
                 type="button"
                 onClick={() =>

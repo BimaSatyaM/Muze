@@ -1,10 +1,15 @@
 use std::collections::HashMap;
 use std::fs;
+#[cfg(not(mobile))]
 use std::io::{Read, Write};
 use std::net::TcpListener as StdTcpListener;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+#[cfg(not(mobile))]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(not(mobile))]
+use std::sync::Condvar;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
@@ -15,10 +20,15 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+#[cfg(not(mobile))]
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+#[cfg(not(mobile))]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::Color;
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+#[cfg(not(mobile))]
+use tauri::WindowEvent;
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+#[cfg(not(mobile))]
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
 use tokio::sync::oneshot;
 
@@ -32,11 +42,15 @@ const STREAM_TTL: Duration = Duration::from_secs(10 * 60);
 const STREAM_CACHE_MAX: usize = 50;
 const HEAD_CACHE_MAX: usize = 12;
 // Bypass WebView2 DXVA/D3D11 hardware video decode so 360x360 MP4 streams cannot hang Intel WDDM drivers
+#[cfg(not(mobile))]
 const WEBVIEW_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,D3D11VideoDecoder --disable-accelerated-video-decode --disable-accelerated-video-encode --autoplay-policy=no-user-gesture-required";
+#[cfg(not(mobile))]
 const DISCORD_CLIENT_ID: &str = "1580609963846410381";
+#[cfg(not(mobile))]
 const DISCORD_MUZE_LOGO_URL: &str =
     "https://cdn.discordapp.com/app-icons/1580609963846410381/19ba50be18c88e73173a686ca5d41762.png?size=256";
 
+#[cfg(not(mobile))]
 struct AppLifecycleState {
     quitting: AtomicBool,
 }
@@ -70,7 +84,9 @@ struct GatewayState {
     pending: Mutex<HashMap<String, oneshot::Sender<Result<StreamEntry, String>>>>,
     next_req_id: AtomicU64,
     app_handle: Mutex<Option<AppHandle>>,
+    data_dir: Mutex<Option<PathBuf>>,
     ytm_cookie: Mutex<Option<String>>,
+    #[cfg(not(mobile))]
     ytm_watcher_active: AtomicBool,
     discord: Arc<DiscordPresenceQueue>,
     updater: updater::UpdaterState,
@@ -78,6 +94,7 @@ struct GatewayState {
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
 struct DiscordPresencePayload {
     active: bool,
     #[serde(default)]
@@ -93,11 +110,25 @@ struct DiscordPresencePayload {
     end_timestamp: Option<u64>,
 }
 
+#[cfg(mobile)]
+struct DiscordPresenceQueue;
+
+#[cfg(mobile)]
+impl DiscordPresenceQueue {
+    fn new() -> Arc<Self> {
+        Arc::new(Self)
+    }
+
+    fn update(&self, _payload: DiscordPresencePayload) {}
+}
+
+#[cfg(not(mobile))]
 struct DiscordPresenceQueue {
     inner: Mutex<(u64, Option<DiscordPresencePayload>)>,
     cvar: Condvar,
 }
 
+#[cfg(not(mobile))]
 impl DiscordPresenceQueue {
     fn new() -> Arc<Self> {
         let queue = Arc::new(Self {
@@ -119,6 +150,7 @@ impl DiscordPresenceQueue {
     }
 }
 
+#[cfg(not(mobile))]
 fn clamp_discord_str(raw: &str, fallback: &str) -> String {
     let base = raw.trim();
     let s = if base.is_empty() { fallback } else { base };
@@ -133,6 +165,7 @@ fn clamp_discord_str(raw: &str, fallback: &str) -> String {
     }
 }
 
+#[cfg(not(mobile))]
 fn write_discord_frame<W: Write>(
     pipe: &mut W,
     opcode: u32,
@@ -149,6 +182,7 @@ fn write_discord_frame<W: Write>(
     pipe.flush()
 }
 
+#[cfg(not(mobile))]
 fn read_discord_frame<R: Read>(pipe: &mut R) -> std::io::Result<(u32, Vec<u8>)> {
     let mut hdr = [0u8; 8];
     pipe.read_exact(&mut hdr)?;
@@ -193,10 +227,10 @@ fn connect_discord_pipe() -> Option<DiscordPipe> {
     None
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(mobile)))]
 type DiscordPipe = std::os::unix::net::UnixStream;
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(mobile)))]
 fn connect_discord_pipe() -> Option<DiscordPipe> {
     let handshake = serde_json::json!({
         "v": 1,
@@ -228,6 +262,7 @@ fn connect_discord_pipe() -> Option<DiscordPipe> {
     None
 }
 
+#[cfg(not(mobile))]
 fn format_discord_clock(sec: u64) -> String {
     if sec >= 3600 {
         format!("{}:{:02}:{:02}", sec / 3600, (sec % 3600) / 60, sec % 60)
@@ -236,6 +271,7 @@ fn format_discord_clock(sec: u64) -> String {
     }
 }
 
+#[cfg(not(mobile))]
 fn format_discord_artist(
     raw: &str,
     paused: bool,
@@ -265,6 +301,7 @@ fn format_discord_artist(
     }
 }
 
+#[cfg(not(mobile))]
 fn build_discord_activity_cmd(payload: &DiscordPresencePayload, nonce: u64) -> serde_json::Value {
     let pid = std::process::id();
     if !payload.active {
@@ -398,6 +435,7 @@ fn build_discord_activity_cmd(payload: &DiscordPresencePayload, nonce: u64) -> s
     })
 }
 
+#[cfg(not(mobile))]
 fn send_discord_cmd(pipe: &mut DiscordPipe, cmd: &serde_json::Value) -> bool {
     if write_discord_frame(pipe, 1, cmd).is_err() {
         return false;
@@ -405,6 +443,7 @@ fn send_discord_cmd(pipe: &mut DiscordPipe, cmd: &serde_json::Value) -> bool {
     matches!(read_discord_frame(pipe), Ok((1, _)))
 }
 
+#[cfg(not(mobile))]
 fn spawn_discord_worker(queue: Arc<DiscordPresenceQueue>) {
     let _ = std::thread::Builder::new()
         .name("muze-discord-ipc".to_string())
@@ -489,7 +528,13 @@ struct StoredYtmAuth {
     cookie: String,
 }
 
-fn ytm_auth_file_path() -> Option<PathBuf> {
+fn ytm_auth_file_path(data_dir: Option<&PathBuf>) -> Option<PathBuf> {
+    #[cfg(mobile)]
+    {
+        if let Some(dir) = data_dir {
+            return Some(dir.join("ytm-auth.json"));
+        }
+    }
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
         if !local_app_data.trim().is_empty() {
             return Some(PathBuf::from(local_app_data).join("Muze").join("ytm-auth.json"));
@@ -500,7 +545,7 @@ fn ytm_auth_file_path() -> Option<PathBuf> {
             return Some(PathBuf::from(home).join(".config").join("muze").join("ytm-auth.json"));
         }
     }
-    None
+    data_dir.map(|dir| dir.join("ytm-auth.json"))
 }
 
 fn normalize_ytm_cookie_str(raw: &str) -> Option<String> {
@@ -559,15 +604,15 @@ fn normalize_ytm_cookie_str(raw: &str) -> Option<String> {
     )
 }
 
-fn load_saved_ytm_cookie() -> Option<String> {
-    let path = ytm_auth_file_path()?;
+fn load_saved_ytm_cookie(data_dir: Option<&PathBuf>) -> Option<String> {
+    let path = ytm_auth_file_path(data_dir)?;
     let content = fs::read_to_string(path).ok()?;
     let parsed = serde_json::from_str::<StoredYtmAuth>(&content).ok()?;
     normalize_ytm_cookie_str(&parsed.cookie)
 }
 
-fn persist_ytm_cookie(cookie: Option<&str>) {
-    let Some(path) = ytm_auth_file_path() else {
+fn persist_ytm_cookie(data_dir: Option<&PathBuf>, cookie: Option<&str>) {
+    let Some(path) = ytm_auth_file_path(data_dir) else {
         return;
     };
     match cookie {
@@ -613,7 +658,9 @@ impl GatewayState {
             pending: Mutex::new(HashMap::new()),
             next_req_id: AtomicU64::new(1),
             app_handle: Mutex::new(None),
-            ytm_cookie: Mutex::new(load_saved_ytm_cookie()),
+            data_dir: Mutex::new(None),
+            ytm_cookie: Mutex::new(load_saved_ytm_cookie(None)),
+            #[cfg(not(mobile))]
             ytm_watcher_active: AtomicBool::new(false),
             discord: DiscordPresenceQueue::new(),
             updater: updater::UpdaterState::new(),
@@ -1296,7 +1343,8 @@ fn notify_main_ytm_auth_changed(state: &GatewayState) {
 
 fn apply_new_ytm_cookie(state: &GatewayState, cookie: Option<String>) {
     *state.ytm_cookie.lock().unwrap() = cookie.clone();
-    persist_ytm_cookie(cookie.as_deref());
+    let dir = state.data_dir.lock().unwrap().clone();
+    persist_ytm_cookie(dir.as_ref(), cookie.as_deref());
     state.streams.lock().unwrap().clear();
     state.heads.lock().unwrap().clear();
     notify_main_ytm_auth_changed(state);
@@ -1310,6 +1358,7 @@ async fn ytm_status_handler(
         return json_error(StatusCode::FORBIDDEN, "Untrusted origin");
     }
     let cookie = state.ytm_cookie.lock().unwrap().clone();
+    #[cfg(not(mobile))]
     let login_open = state
         .app_handle
         .lock()
@@ -1317,6 +1366,8 @@ async fn ytm_status_handler(
         .as_ref()
         .and_then(|app| app.get_webview_window("ytm-login"))
         .is_some();
+    #[cfg(mobile)]
+    let login_open = false;
 
     Json(serde_json::json!({
         "signedIn": cookie.is_some(),
@@ -1352,6 +1403,18 @@ async fn ytm_set_cookie_handler(
     Json(serde_json::json!({ "ok": true, "signedIn": true, "cookie": normalized })).into_response()
 }
 
+#[cfg(mobile)]
+async fn ytm_login_handler(
+    State(_state): State<Arc<GatewayState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_trusted_muze_origin(&headers) {
+        return json_error(StatusCode::FORBIDDEN, "Untrusted origin");
+    }
+    Json(serde_json::json!({ "ok": false, "loginWindowOpen": false })).into_response()
+}
+
+#[cfg(not(mobile))]
 async fn ytm_login_handler(
     State(state): State<Arc<GatewayState>>,
     headers: HeaderMap,
@@ -1461,6 +1524,7 @@ async fn ytm_logout_handler(
 
     apply_new_ytm_cookie(&state, None);
 
+    #[cfg(not(mobile))]
     if let Some(app) = state.app_handle.lock().unwrap().clone() {
         if let Some(login_win) = app.get_webview_window("ytm-login") {
             let _ = login_win.close();
@@ -1638,6 +1702,7 @@ fn spawn_gateway_server(std_listener: StdTcpListener, state: Arc<GatewayState>) 
         .expect("spawn muze-gateway thread");
 }
 
+#[cfg(not(mobile))]
 fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
@@ -1646,6 +1711,7 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+#[cfg(not(mobile))]
 fn dispatch_player_action(app: &AppHandle, action: &str) {
     if let Some(win) = app.get_webview_window("main") {
         let js = format!("window.__MUZE_DESKTOP_ACTION__?.('{action}');");
@@ -1653,6 +1719,7 @@ fn dispatch_player_action(app: &AppHandle, action: &str) {
     }
 }
 
+#[cfg(not(mobile))]
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let open_item = MenuItem::with_id(app, "open", "Open Muze", true, None::<&str>)?;
     let sep_a = PredefinedMenuItem::separator(app)?;
@@ -1711,6 +1778,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+#[cfg(not(mobile))]
 fn setup_media_shortcuts(app: &AppHandle) {
     let play_pause = Shortcut::new(None, Code::MediaPlayPause);
     let next_track = Shortcut::new(None, Code::MediaTrackNext);
@@ -1747,73 +1815,108 @@ pub fn run() {
     let gateway_state = Arc::new(GatewayState::new());
     spawn_gateway_server(std_listener, gateway_state.clone());
 
-    let setup_gateway = gateway_state.clone();
-    let app = tauri::Builder::default()
-        .manage(AppLifecycleState {
-            quitting: AtomicBool::new(false),
-        })
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_main_window(app);
-        }))
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .setup(move |app| {
-            *setup_gateway.app_handle.lock().unwrap() = Some(app.handle().clone());
-
-            let init_script = format!(
-                "window.__MUZE_DESKTOP_PORT__ = {gateway_port}; window.__MUZE_API_BASE__ = 'http://127.0.0.1:{gateway_port}';"
-            );
-            let url = if cfg!(dev) {
-                WebviewUrl::External("http://localhost:5173".parse().expect("valid dev url"))
-            } else {
-                WebviewUrl::App("index.html".into())
-            };
-
-            let mut win_builder = WebviewWindowBuilder::new(app, "main", url)
-                .title("Muze")
-                .inner_size(1180.0, 720.0)
-                .min_inner_size(1080.0, 680.0)
-                .decorations(false)
-                .shadow(true)
-                .center()
-                .background_color(Color(6, 13, 21, 255))
-                .additional_browser_args(WEBVIEW_BROWSER_ARGS)
-                .initialization_script(&init_script);
-
-            if let Some(icon) = app.default_window_icon().cloned() {
-                win_builder = win_builder.icon(icon)?;
-            }
-
-            let main_win = win_builder.build()?;
-
-            let handle = app.handle();
-            taskbar::setup_taskbar_controls(&main_win, handle);
-            let _ = setup_tray(handle);
-            setup_media_shortcuts(handle);
-            Ok(())
-        })
-        .on_window_event(|window, event| {
-            if window.label() != "main" {
-                return;
-            }
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let quitting = window
-                    .app_handle()
-                    .try_state::<AppLifecycleState>()
-                    .map(|s| s.quitting.load(Ordering::SeqCst))
-                    .unwrap_or(false);
-                if !quitting {
-                    api.prevent_close();
-                    let _ = window.hide();
+    #[cfg(not(mobile))]
+    {
+        let setup_gateway = gateway_state.clone();
+        let app = tauri::Builder::default()
+            .manage(AppLifecycleState {
+                quitting: AtomicBool::new(false),
+            })
+            .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+                show_main_window(app);
+            }))
+            .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+            .setup(move |app| {
+                *setup_gateway.app_handle.lock().unwrap() = Some(app.handle().clone());
+                if let Ok(dir) = app.path().app_data_dir() {
+                    *setup_gateway.data_dir.lock().unwrap() = Some(dir);
                 }
-            }
-        })
-        .build(tauri::generate_context!())
-        .expect("error while building Muze desktop application");
 
-    app.run(|_app_handle, _event| {});
+                let init_script = format!(
+                    "window.__MUZE_PLATFORM__ = 'desktop'; window.__MUZE_DESKTOP_PORT__ = {gateway_port}; window.__MUZE_API_BASE__ = 'http://127.0.0.1:{gateway_port}';"
+                );
+                let url = if cfg!(dev) {
+                    WebviewUrl::External("http://localhost:5173".parse().expect("valid dev url"))
+                } else {
+                    WebviewUrl::App("index.html".into())
+                };
+
+                let mut win_builder = WebviewWindowBuilder::new(app, "main", url)
+                    .title("Muze")
+                    .inner_size(1180.0, 720.0)
+                    .min_inner_size(1080.0, 680.0)
+                    .decorations(false)
+                    .shadow(true)
+                    .center()
+                    .background_color(Color(6, 13, 21, 255))
+                    .additional_browser_args(WEBVIEW_BROWSER_ARGS)
+                    .initialization_script(&init_script);
+
+                if let Some(icon) = app.default_window_icon().cloned() {
+                    win_builder = win_builder.icon(icon)?;
+                }
+
+                let main_win = win_builder.build()?;
+
+                let handle = app.handle();
+                taskbar::setup_taskbar_controls(&main_win, handle);
+                let _ = setup_tray(handle);
+                setup_media_shortcuts(handle);
+                Ok(())
+            })
+            .on_window_event(|window, event| {
+                if window.label() != "main" {
+                    return;
+                }
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    let quitting = window
+                        .app_handle()
+                        .try_state::<AppLifecycleState>()
+                        .map(|s| s.quitting.load(Ordering::SeqCst))
+                        .unwrap_or(false);
+                    if !quitting {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            })
+            .build(tauri::generate_context!())
+            .expect("error while building Muze desktop application");
+
+        app.run(|_app_handle, _event| {});
+    }
+
+    #[cfg(mobile)]
+    {
+        let setup_gateway = gateway_state.clone();
+        tauri::Builder::default()
+            .setup(move |app| {
+                *setup_gateway.app_handle.lock().unwrap() = Some(app.handle().clone());
+                if let Ok(dir) = app.path().app_data_dir() {
+                    let saved = load_saved_ytm_cookie(Some(&dir));
+                    *setup_gateway.data_dir.lock().unwrap() = Some(dir);
+                    if let Some(cookie) = saved {
+                        *setup_gateway.ytm_cookie.lock().unwrap() = Some(cookie);
+                    }
+                }
+
+                let init_script = format!(
+                    "window.__MUZE_PLATFORM__ = 'android'; window.__MUZE_DESKTOP_PORT__ = {gateway_port}; window.__MUZE_API_BASE__ = 'http://127.0.0.1:{gateway_port}';"
+                );
+                let url = WebviewUrl::App("index.html".into());
+
+                WebviewWindowBuilder::new(app, "main", url)
+                    .background_color(Color(6, 13, 21, 255))
+                    .initialization_script(&init_script)
+                    .build()?;
+                Ok(())
+            })
+            .run(tauri::generate_context!())
+            .expect("error while running Muze mobile application");
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(mobile)))]
 mod tests {
     use super::*;
 

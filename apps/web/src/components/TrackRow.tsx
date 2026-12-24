@@ -58,14 +58,14 @@ export const TrackRow = memo(function TrackRow({
       onMouseEnter={schedulePrepare}
       onMouseLeave={cancelPrepare}
       onPointerDown={() => prepareTrack(track.sourceId)}
-      className={`group grid items-center gap-3.5 rounded-lg px-3 py-2 transition-colors ${
+      className={`group grid items-center gap-3 rounded-lg px-2 py-2 transition-colors sm:gap-3.5 sm:px-3 ${
         compact
-          ? "grid-cols-[24px_40px_1fr_auto_44px]"
-          : "grid-cols-[28px_44px_1fr_auto_48px] md:grid-cols-[28px_44px_1.4fr_1fr_auto_48px]"
+          ? "grid-cols-[40px_1fr_auto] sm:grid-cols-[24px_40px_1fr_auto_44px]"
+          : "grid-cols-[44px_1fr_auto] sm:grid-cols-[28px_44px_1fr_auto_48px] md:grid-cols-[28px_44px_1.4fr_1fr_auto_48px]"
       } ${isCurrent ? "bg-[var(--bg-card-hover)]" : "hover:bg-[var(--bg-card-hover)]"}`}
     >
       <div
-        className={`flex justify-center text-[13px] tabular-nums ${
+        className={`hidden justify-center text-[13px] tabular-nums sm:flex ${
           isCurrent ? "text-[var(--primary)]" : "text-[var(--text-secondary)]"
         }`}
       >
@@ -76,7 +76,7 @@ export const TrackRow = memo(function TrackRow({
         type="button"
         onClick={() => playTrack(track, queue, context)}
         aria-label={`Play ${track.title} by ${track.artist}`}
-        className="text-left"
+        className="relative overflow-hidden rounded text-left"
       >
         <img
           src={track.thumbnailUrl}
@@ -88,6 +88,11 @@ export const TrackRow = memo(function TrackRow({
           onError={handleCoverError}
           className={`muze-cover-edge rounded object-cover ${compact ? "h-10 w-10" : "h-11 w-11"}`}
         />
+        {isCurrent && (
+          <span className="absolute inset-0 flex items-center justify-center bg-black/50 text-[var(--primary)] sm:hidden">
+            <EqualizerIcon className="h-4 w-4" />
+          </span>
+        )}
       </button>
 
       <div className="min-w-0">
@@ -135,7 +140,7 @@ export const TrackRow = memo(function TrackRow({
           onClick={() => addToQueue(track)}
           aria-label={`Add ${track.title} to queue`}
           title="Add to queue"
-          className="p-1.5 text-[var(--text-secondary)] opacity-0 transition-opacity group-hover:opacity-100 hover:text-[var(--text-primary)] focus-visible:opacity-100"
+          className="hidden p-1.5 text-[var(--text-secondary)] opacity-0 transition-opacity group-hover:opacity-100 hover:text-[var(--text-primary)] focus-visible:opacity-100 sm:inline-flex"
         >
           <QueueAddIcon className="h-4 w-4" />
         </button>
@@ -146,7 +151,7 @@ export const TrackRow = memo(function TrackRow({
           className={`p-1.5 transition-colors ${
             isLiked
               ? "text-[var(--primary)]"
-              : "text-[var(--text-secondary)] opacity-0 group-hover:opacity-100 hover:text-[var(--text-primary)] focus-visible:opacity-100"
+              : "text-[var(--text-secondary)] opacity-75 md:opacity-0 md:group-hover:opacity-100 hover:text-[var(--text-primary)] focus-visible:opacity-100"
           }`}
         >
           <HeartIcon className="h-4 w-4" filled={isLiked} />
@@ -154,7 +159,7 @@ export const TrackRow = memo(function TrackRow({
         <AddToPlaylistButton track={track} hoverReveal />
       </div>
 
-      <div className="text-right text-[13px] tabular-nums text-[var(--text-secondary)]">
+      <div className="hidden text-right text-[13px] tabular-nums text-[var(--text-secondary)] sm:block">
         {track.durationSec > 0 ? formatTime(track.durationSec) : ""}
       </div>
     </div>

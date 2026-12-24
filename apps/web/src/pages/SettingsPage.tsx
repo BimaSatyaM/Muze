@@ -129,9 +129,9 @@ export function SettingsPage() {
           : "Summer event active: sunlit canopy leaves drifting on the breeze and resting on the player bar.";
 
   return (
-    <div className="muze-right-pad px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
-      <div className="flex max-w-2xl flex-col gap-9">
-        <h1 className="text-[28px] font-bold tracking-[-0.02em]">Settings</h1>
+    <div className="muze-right-pad px-4 pt-5 pb-40 md:px-10 md:pt-9 md:pb-36 md:pl-[268px]">
+      <div className="flex max-w-2xl flex-col gap-7 md:gap-9">
+        <h1 className="text-2xl font-bold tracking-[-0.02em] sm:text-[28px]">Settings</h1>
 
       <section className="flex flex-col gap-5">
         <h2 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">

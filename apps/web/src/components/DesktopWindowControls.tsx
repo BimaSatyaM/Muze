@@ -7,9 +7,23 @@ interface TauriInternals {
 interface DesktopGlobals {
   __TAURI_INTERNALS__?: TauriInternals;
   __MUZE_DESKTOP_PORT__?: number;
+  __MUZE_PLATFORM__?: string;
+}
+
+export function isAndroidShell(): boolean {
+  const g = globalThis as typeof globalThis & DesktopGlobals;
+  if (g.__MUZE_PLATFORM__ === "android") return true;
+  if (typeof navigator !== "undefined" && /android/i.test(navigator.userAgent)) {
+    return (
+      typeof g.__TAURI_INTERNALS__?.invoke === "function" ||
+      typeof g.__MUZE_DESKTOP_PORT__ === "number"
+    );
+  }
+  return false;
 }
 
 export function isTauriDesktopWindow(): boolean {
+  if (isAndroidShell()) return false;
   const g = globalThis as typeof globalThis & DesktopGlobals;
   return typeof g.__TAURI_INTERNALS__?.invoke === "function" || typeof g.__MUZE_DESKTOP_PORT__ === "number";
 }

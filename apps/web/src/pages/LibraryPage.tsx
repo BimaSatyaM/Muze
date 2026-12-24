@@ -158,7 +158,7 @@ export function LibraryPage() {
 
   if (selectedPlaylist) {
     return (
-      <div className="muze-right-pad flex flex-col gap-7 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
+      <div className="muze-right-pad flex flex-col gap-6 px-4 pt-5 pb-40 md:gap-7 md:px-10 md:pt-9 md:pb-36 md:pl-[268px]">
         <div className="flex items-center justify-between gap-4">
           <button
             type="button"
@@ -208,18 +208,18 @@ export function LibraryPage() {
           className="hidden"
         />
 
-        <header className="flex flex-col gap-5 sm:flex-row sm:items-end">
+        <header className="flex flex-col items-center gap-4 text-center sm:flex-row sm:items-end sm:gap-5 sm:text-left">
           <button
             type="button"
             onClick={() => coverInputRef.current?.click()}
             aria-label="Change playlist cover photo"
             title="Choose custom cover photo"
-            className="group relative shrink-0 overflow-hidden rounded-xl text-left"
+            className="group relative shrink-0 overflow-hidden rounded-xl text-left shadow-[0_14px_36px_rgba(0,0,0,0.3)] sm:shadow-none"
           >
             <PlaylistCover
               tracks={selectedPlaylist.tracks}
               coverUrl={editing ? (editCoverUrl ?? undefined) : selectedPlaylist.coverUrl}
-              sizeClass="h-36 w-36"
+              sizeClass="h-44 w-44 sm:h-36 sm:w-36"
               radiusClass="rounded-xl"
             />
             <span className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-black/55 text-[#f6ede4] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
@@ -271,17 +271,17 @@ export function LibraryPage() {
               {coverError && <p className="text-xs text-[var(--primary)]">{coverError}</p>}
             </form>
           ) : (
-            <div className="flex flex-1 flex-col gap-2">
+            <div className="flex w-full flex-1 flex-col items-center gap-1.5 sm:items-start sm:gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
                 Playlist
               </span>
-              <h1 className="text-[30px] font-bold tracking-[-0.03em]">{selectedPlaylist.name}</h1>
+              <h1 className="text-2xl font-bold tracking-[-0.03em] sm:text-[30px]">{selectedPlaylist.name}</h1>
               <span className="text-sm tabular-nums text-[var(--text-secondary)]">
                 {selectedPlaylist.tracks.length} {selectedPlaylist.tracks.length === 1 ? "song" : "songs"}
               </span>
               {coverError && <p className="text-xs text-[var(--primary)]">{coverError}</p>}
               {selectedPlaylist.tracks.length > 0 && (
-                <div className="flex items-center gap-4 pt-1">
+                <div className="flex items-center justify-center gap-4 pt-1.5 sm:justify-start sm:pt-1">
                   <button
                     type="button"
                     onClick={() =>
@@ -375,25 +375,25 @@ export function LibraryPage() {
   }
 
   return (
-    <div className="muze-right-pad flex flex-col gap-8 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
-      <header className="flex flex-col gap-4">
-        <div className="flex items-baseline justify-between gap-4">
-          <h1 className="text-[28px] font-bold tracking-[-0.02em]">Library</h1>
-          <div className="flex items-center gap-5">
+    <div className="muze-right-pad flex flex-col gap-6 px-4 pt-5 pb-40 md:gap-8 md:px-10 md:pt-9 md:pb-36 md:pl-[268px]">
+      <header className="flex flex-col gap-3.5 sm:gap-4">
+        <div className="flex items-baseline justify-between gap-3">
+          <h1 className="text-2xl font-bold tracking-[-0.02em] sm:text-[28px]">Library</h1>
+          <div className="flex items-center gap-4 sm:gap-5">
             <button
               type="button"
               onClick={() => {
                 setCreating(false);
                 setImporting(true);
               }}
-              className="text-sm font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--primary)]"
+              className="text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--primary)] sm:text-sm"
             >
-              Import playlist
+              Import
             </button>
             <button
               type="button"
               onClick={() => setCreating((v) => !v)}
-              className="text-sm font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+              className="text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] sm:text-sm"
             >
               {creating ? "Cancel" : "+ New playlist"}
             </button>
@@ -420,7 +420,7 @@ export function LibraryPage() {
           </form>
         )}
 
-        <div className="flex items-center gap-6 text-sm font-semibold">
+        <div className="flex items-center gap-5 overflow-x-auto whitespace-nowrap text-sm font-semibold sm:gap-6">
           {TABS.map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -447,7 +447,7 @@ export function LibraryPage() {
       {(activeTab === "all" || activeTab === "playlists") && (
         <section className="flex flex-col gap-4">
           <h2 className="text-[18px] font-bold tracking-[-0.02em]">Playlists</h2>
-          <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
+          <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 sm:gap-5 lg:grid-cols-5 xl:grid-cols-6">
             <button
               type="button"
               onClick={() => setSearchParams({ tab: "liked" })}
@@ -569,7 +569,7 @@ export function LibraryPage() {
               Play or like songs to populate your local album collection.
             </p>
           ) : (
-            <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
+            <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 sm:gap-5 lg:grid-cols-5 xl:grid-cols-6">
               {albums.map((album) => {
                 const body = (
                   <>

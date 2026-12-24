@@ -50,8 +50,8 @@ export function ArtistPage() {
   const isArtistActive = Boolean(currentTrack && queueContext?.artistId === artist.id);
 
   return (
-    <div className="muze-right-pad flex flex-col gap-9 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
-      <header className="flex flex-col gap-6 sm:flex-row sm:items-end">
+    <div className="muze-right-pad flex flex-col gap-7 px-4 pt-5 pb-40 md:gap-9 md:px-10 md:pt-9 md:pb-36 md:pl-[268px]">
+      <header className="flex flex-col items-center gap-5 text-center sm:flex-row sm:items-end sm:gap-6 sm:text-left">
         {artist.thumbnailUrl ? (
           <img
             src={artist.thumbnailUrl}
@@ -59,17 +59,17 @@ export function ArtistPage() {
             width={144}
             height={144}
             onError={handleCoverError}
-            className="muze-cover-edge h-36 w-36 shrink-0 rounded-full object-cover"
+            className="muze-cover-edge h-36 w-36 shrink-0 rounded-full object-cover shadow-[0_14px_36px_rgba(0,0,0,0.32)] sm:shadow-none"
           />
         ) : (
           <div className="muze-cover-edge h-36 w-36 shrink-0 rounded-full bg-[var(--bg-panel)]" aria-hidden="true" />
         )}
 
-        <div className="flex min-w-0 flex-1 flex-col items-start gap-2">
+        <div className="flex w-full min-w-0 flex-1 flex-col items-center gap-2 sm:items-start">
           <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
             Artist
           </span>
-          <h1 className="text-[32px] font-bold tracking-[-0.03em] leading-[1.1] text-[var(--text-primary)]">
+          <h1 className="text-[26px] font-bold leading-[1.12] tracking-[-0.03em] text-[var(--text-primary)] sm:text-[32px] sm:leading-[1.1]">
             {artist.name}
           </h1>
           {artist.monthlyAudience && (
@@ -83,7 +83,7 @@ export function ArtistPage() {
             </p>
           )}
           {artist.topTracks.length > 0 && (
-            <div className="flex items-center gap-4 pt-2">
+            <div className="flex items-center justify-center gap-4 pt-2 sm:justify-start">
               <button
                 type="button"
                 onClick={() =>
@@ -138,7 +138,7 @@ export function ArtistPage() {
       {artist.albums.length > 0 && (
         <section className="flex flex-col gap-4">
           <h2 className="text-[18px] font-bold tracking-[-0.02em]">Albums &amp; Singles</h2>
-          <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
+          <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 sm:gap-5 lg:grid-cols-5 xl:grid-cols-6">
             {artist.albums.map((album) => (
               <Link
                 key={album.id}

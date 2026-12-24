@@ -167,9 +167,9 @@ export function SearchPage() {
   }, [topTrack?.sourceId]);
 
   return (
-    <div className="muze-right-pad flex flex-col gap-8 px-6 pt-9 pb-36 md:px-10 md:pl-[268px]">
-      <header className="flex flex-col gap-4">
-        <h1 className="text-[28px] font-bold tracking-[-0.02em]">Search</h1>
+    <div className="muze-right-pad flex flex-col gap-6 px-4 pt-5 pb-40 md:gap-8 md:px-10 md:pt-9 md:pb-36 md:pl-[268px]">
+      <header className="flex flex-col gap-3.5 sm:gap-4">
+        <h1 className="text-2xl font-bold tracking-[-0.02em] sm:text-[28px]">Search</h1>
         <SearchBar
           value={input}
           onChange={(val) => {
@@ -212,7 +212,10 @@ export function SearchPage() {
           className={`flex flex-col gap-8 ${isPlaceholderData && isFetching ? "opacity-65 transition-opacity" : ""}`}
         >
           {filterTabs.length > 2 && (
-            <nav aria-label="Filter search results" className="flex flex-wrap items-center gap-6">
+            <nav
+              aria-label="Filter search results"
+              className="flex flex-nowrap items-center gap-5 overflow-x-auto whitespace-nowrap pb-0.5 sm:flex-wrap sm:gap-6"
+            >
               {filterTabs.map((tab) => {
                 const selected = activeFilter === tab.id;
                 return (
@@ -552,7 +555,7 @@ export function SearchPage() {
 
       <section className="flex flex-col gap-3.5">
         <h2 className="text-[18px] font-bold tracking-[-0.02em]">Browse</h2>
-        <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3.5 lg:grid-cols-6">
           {BROWSE_MOODS.map((mood) => {
             const cover = browseCovers[mood.label];
             return (
@@ -561,7 +564,7 @@ export function SearchPage() {
                 type="button"
                 onClick={() => runSearch(mood.query)}
                 style={{ backgroundColor: mood.bg }}
-                className="muze-cover-edge group relative flex h-[108px] items-start justify-start overflow-hidden rounded-xl p-4 text-left text-sm font-bold text-[#f6ede4] transition-transform duration-150 hover:scale-[1.02]"
+                className="muze-cover-edge group relative flex h-[92px] items-start justify-start overflow-hidden rounded-xl p-3.5 text-left text-sm font-bold text-[#f6ede4] transition-transform duration-150 hover:scale-[1.02] sm:h-[108px] sm:p-4"
               >
                 {cover && (
                   <img

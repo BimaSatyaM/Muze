@@ -3,7 +3,7 @@ import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate } from "re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { CURRENT_APP_VERSION } from "@muze/core";
 import { DesktopWindowControls, isTauriDesktopWindow } from "./components/DesktopWindowControls.tsx";
-import { HomeIcon, LibraryIcon, SearchIcon, SettingsIcon, UserIcon } from "./components/Icons.tsx";
+import { HomeIcon, LibraryIcon, SearchIcon, SettingsIcon } from "./components/Icons.tsx";
 import { NowPlayingPanel } from "./components/NowPlayingPanel.tsx";
 import { PlayerDock } from "./components/PlayerDock.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
@@ -145,8 +145,6 @@ function Shell() {
   const fullscreenLyricsOpen = usePlayerStore((s) => s.fullscreenLyricsOpen);
   const immersiveFullscreenOpen = usePlayerStore((s) => s.immersiveFullscreenOpen);
   const accountModalOpen = usePlayerStore((s) => s.accountModalOpen);
-  const ytMusicSignedIn = usePlayerStore((s) => s.ytMusicSignedIn);
-  const ytMusicAccount = usePlayerStore((s) => s.ytMusicAccount);
 
   const shellRef = useRef<HTMLDivElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
@@ -410,63 +408,53 @@ function Shell() {
           {!fullscreenLyricsOpen && (
             <nav
               aria-label="Mobile navigation"
-              className="fixed inset-x-0 bottom-0 z-40 grid h-[64px] grid-cols-5 items-center border-t border-[var(--panel-edge)] bg-[var(--bg-main)] px-1 pb-[env(safe-area-inset-bottom)] md:hidden"
+              className="fixed inset-x-0 bottom-0 z-40 grid h-[60px] grid-cols-4 items-center border-t border-[var(--panel-edge)] bg-[var(--bg-main)] px-2 pb-[env(safe-area-inset-bottom)] md:hidden"
             >
               <NavLink
                 to="/"
                 end
                 className={({ isActive }) =>
-                  `flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium transition-colors ${
+                  `flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors ${
                     isActive ? "text-[var(--primary)]" : "text-[var(--text-secondary)]"
                   }`
                 }
               >
-                <HomeIcon className="h-5 w-5" />
+                <HomeIcon className="h-[21px] w-[21px]" />
                 <span>Home</span>
               </NavLink>
               <NavLink
                 to="/search"
                 className={({ isActive }) =>
-                  `flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium transition-colors ${
+                  `flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors ${
                     isActive ? "text-[var(--primary)]" : "text-[var(--text-secondary)]"
                   }`
                 }
               >
-                <SearchIcon className="h-5 w-5" />
+                <SearchIcon className="h-[21px] w-[21px]" />
                 <span>Search</span>
               </NavLink>
               <NavLink
                 to="/library"
                 className={({ isActive }) =>
-                  `flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium transition-colors ${
+                  `flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors ${
                     isActive ? "text-[var(--primary)]" : "text-[var(--text-secondary)]"
                   }`
                 }
               >
-                <LibraryIcon className="h-5 w-5" />
+                <LibraryIcon className="h-[21px] w-[21px]" />
                 <span>Library</span>
               </NavLink>
               <NavLink
                 to="/settings"
                 className={({ isActive }) =>
-                  `flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium transition-colors ${
+                  `flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors ${
                     isActive ? "text-[var(--primary)]" : "text-[var(--text-secondary)]"
                   }`
                 }
               >
-                <SettingsIcon className="h-5 w-5" />
+                <SettingsIcon className="h-[21px] w-[21px]" />
                 <span>Settings</span>
               </NavLink>
-              <button
-                type="button"
-                onClick={() => usePlayerStore.getState().setAccountModalOpen(true)}
-                className="flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--primary)]"
-              >
-                <UserIcon className="h-5 w-5" />
-                <span className="max-w-[64px] truncate">
-                  {ytMusicSignedIn ? ytMusicAccount?.name || "Account" : "Sign in"}
-                </span>
-              </button>
             </nav>
           )}
           {seasonalTheme !== "off" && (

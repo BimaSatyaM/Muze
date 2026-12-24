@@ -16,6 +16,7 @@ import {
   syncYtMusicAccountLibrary,
 } from "../lib/api.ts";
 import { usePlayerStore } from "../store/player.ts";
+import { isAndroidShell } from "./DesktopWindowControls.tsx";
 
 function formatLastSynced(ts: number | null): string {
   if (!ts) return "Not synced yet";
@@ -43,7 +44,7 @@ export function AccountModal() {
   const setYtMusicAuth = usePlayerStore((s) => s.setYtMusicAuth);
   const mergeYtMusicLibrary = usePlayerStore((s) => s.mergeYtMusicLibrary);
 
-  const isDesktop = isDesktopInProcess();
+  const isDesktop = isDesktopInProcess() && !isAndroidShell();
   const [loginWaiting, setLoginWaiting] = useState(false);
   const [cookieOpen, setCookieOpen] = useState(!isDesktop);
   const [cookieDraft, setCookieDraft] = useState("");

@@ -54,6 +54,7 @@ export function PlayerDock() {
   const toggleLike = usePlayerStore((s) => s.toggleLike);
 
   const fillRef = useRef<HTMLDivElement>(null);
+  const mobileFillRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
   const knobTrackRef = useRef<HTMLDivElement>(null);
   const currentTextRef = useRef<HTMLSpanElement>(null);
@@ -75,6 +76,7 @@ export function PlayerDock() {
       if (!draggingRef.current) {
         const ratio = duration > 0 ? Math.min(1, Math.max(0, current / duration)) : 0;
         if (fillRef.current) fillRef.current.style.transform = `scaleX(${ratio})`;
+        if (mobileFillRef.current) mobileFillRef.current.style.transform = `scaleX(${ratio})`;
         if (knobTrackRef.current) knobTrackRef.current.style.transform = `translate3d(${ratio * 100}%, 0, 0)`;
         const curWhole = Math.max(0, Math.floor(current));
         if (curWhole !== lastCurSecRef.current) {
@@ -139,8 +141,8 @@ export function PlayerDock() {
 
   return (
     <footer
-      className={`muze-glass fixed right-3 left-3 z-50 h-[70px] grid-cols-[1fr_auto] items-center gap-3 overflow-hidden rounded-2xl px-3.5 md:right-4 md:bottom-5 md:left-4 md:h-[84px] md:grid-cols-[1fr_1.4fr_1fr] md:gap-4 md:px-6 ${
-        fullscreenLyricsOpen ? "muze-glass-fullscreen hidden lg:grid" : "grid bottom-[72px]"
+      className={`muze-glass fixed right-2.5 left-2.5 z-50 h-[62px] grid-cols-[1fr_auto] items-center gap-2 overflow-hidden rounded-xl px-2.5 md:right-4 md:bottom-5 md:left-4 md:h-[84px] md:grid-cols-[1fr_1.4fr_1fr] md:gap-4 md:rounded-2xl md:px-6 ${
+        fullscreenLyricsOpen ? "muze-glass-fullscreen hidden lg:grid" : "grid bottom-[68px]"
       }`}
     >
       {activeSeason && (
@@ -148,13 +150,25 @@ export function PlayerDock() {
           <DockSeasonalPatches season={activeSeason} />
         </Suspense>
       )}
-      <div className="relative z-10 flex min-w-0 items-center gap-3.5">
+      {currentTrack && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute right-2.5 bottom-0 left-2.5 z-20 h-[2px] overflow-hidden rounded-full bg-[var(--track)] md:hidden"
+        >
+          <div
+            ref={mobileFillRef}
+            className="h-full w-full origin-left bg-[var(--primary)] will-change-transform"
+            style={{ transform: "scaleX(0)" }}
+          />
+        </div>
+      )}
+      <div className="relative z-10 flex min-w-0 items-center gap-1.5 md:gap-3.5">
         {currentTrack ? (
           <>
             <button
               type="button"
               onClick={handleOpenNowPlaying}
-              className="flex min-w-0 items-center gap-3.5 text-left"
+              className="flex min-w-0 flex-1 items-center gap-2.5 text-left md:flex-initial md:gap-3.5"
               aria-label={`Open Now Playing for ${currentTrack.title}`}
             >
               <img
@@ -163,42 +177,48 @@ export function PlayerDock() {
                 width={52}
                 height={52}
                 onError={handleCoverError}
-                className="muze-cover-edge h-[52px] w-[52px] shrink-0 rounded-md object-cover"
+                className="muze-cover-edge h-11 w-11 shrink-0 rounded-md object-cover md:h-[52px] md:w-[52px]"
               />
               <div className="min-w-0">
-                <div className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                <div className="truncate text-[13px] font-semibold leading-tight text-[var(--text-primary)] md:text-sm">
                   {currentTrack.title}
                 </div>
-                <div className="truncate text-[13px] text-[var(--text-secondary)]">
+                <div className="mt-0.5 truncate text-xs text-[var(--text-secondary)] md:mt-0 md:text-[13px]">
                   {error ?? (isLoading ? "Loading stream..." : currentTrack.artist)}
                 </div>
               </div>
             </button>
-            <div className="ml-1 flex shrink-0 items-center gap-0.5">
+            <div className="flex shrink-0 items-center gap-0.5 md:ml-1">
               <button
                 type="button"
                 onClick={() => toggleLike(currentTrack)}
                 aria-label={isLiked ? "Remove from liked songs" : "Add to liked songs"}
-                className={`shrink-0 p-1.5 transition-colors ${
+                className={`flex h-9 w-9 shrink-0 items-center justify-center transition-colors md:h-auto md:w-auto md:p-1.5 ${
                   isLiked
                     ? "text-[var(--primary)]"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                <HeartIcon className="h-4 w-4" filled={isLiked} />
+                <HeartIcon className="h-[18px] w-[18px] md:h-4 md:w-4" filled={isLiked} />
               </button>
-              <AddToPlaylistButton track={currentTrack} />
+              <div className="hidden md:block">
+                <AddToPlaylistButton track={currentTrack} />
+              </div>
             </div>
           </>
         ) : (
-          <div className="text-sm text-[var(--text-secondary)]">
+          <div className="truncate px-1.5 text-[13px] text-[var(--text-secondary)] md:px-0 md:text-sm">
             Search for a song to start listening
           </div>
         )}
       </div>
 
-      <div className="relative z-10 flex flex-col items-center gap-2">
-        <div className="flex items-center gap-5 text-[var(--text-secondary)]">
+      <div
+        className={`relative z-10 flex-col items-center gap-2 ${
+          currentTrack ? "flex" : "hidden md:flex"
+        }`}
+      >
+        <div className="flex items-center gap-1 text-[var(--text-secondary)] md:gap-5">
           <button
             type="button"
             onClick={toggleShuffle}
@@ -215,7 +235,7 @@ export function PlayerDock() {
             onClick={() => audioEngine.restartOrPrev()}
             disabled={!currentTrack}
             aria-label="Previous track"
-            className="transition-colors hover:text-[var(--text-primary)]"
+            className="hidden transition-colors hover:text-[var(--text-primary)] md:block"
           >
             <PrevIcon />
           </button>
@@ -224,16 +244,20 @@ export function PlayerDock() {
             onClick={togglePlay}
             disabled={!currentTrack}
             aria-label={isPlaying ? "Pause" : "Play"}
-            className="muze-btn-primary flex h-11 w-11 items-center justify-center rounded-full active:scale-95"
+            className="muze-btn-primary flex h-9 w-9 items-center justify-center rounded-full active:scale-95 md:h-11 md:w-11"
           >
-            {isPlaying ? <PauseIcon /> : <PlayIcon />}
+            {isPlaying ? (
+              <PauseIcon className="h-[18px] w-[18px] md:h-5 md:w-5" />
+            ) : (
+              <PlayIcon className="h-[18px] w-[18px] md:h-5 md:w-5" />
+            )}
           </button>
           <button
             type="button"
             onClick={nextTrack}
             disabled={!currentTrack}
             aria-label="Next track"
-            className="transition-colors hover:text-[var(--text-primary)]"
+            className="flex h-9 w-9 items-center justify-center transition-colors hover:text-[var(--text-primary)] md:block md:h-auto md:w-auto"
           >
             <NextIcon />
           </button>
